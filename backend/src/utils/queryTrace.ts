@@ -43,6 +43,19 @@ export const PRICES_PER_MTOK: Record<string, { input: number; output: number }> 
   'claude-sonnet-4-5': { input: 3, output: 15 },
 };
 
+/** Sum two calls' usage (for example the first SQL draft and its repair). */
+export function addUsage(a: ModelUsage | undefined, b: ModelUsage | undefined): ModelUsage | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    model: a.model === b.model ? a.model : `${a.model}+${b.model}`,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+    latencyMs: a.latencyMs + b.latencyMs,
+  };
+}
+
 /** Cache reads bill at 0.1x input; 5-minute cache writes at 1.25x input. */
 export function estimateCostUsd(usage: ModelUsage | undefined): number | null {
   if (!usage) return 0;

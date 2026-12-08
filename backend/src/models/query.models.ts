@@ -22,6 +22,8 @@ export interface QueryReceipt {
   rowCount: number;
   /** Healthcare measures the question asked about and the SQL computed. */
   measures: Array<{ id: string; name: string; definition: string }>;
+  /** SQL drafts run: 1, or 2 when a validator rejection was repaired. */
+  attempts: number;
   caveats: string[];
 }
 
@@ -51,10 +53,13 @@ export interface QueryErrorResponse {
     | 'TIMEOUT'
     | 'VALIDATION_ERROR'
     | 'CANNOT_ANSWER_AS_ASKED'
+    | 'NEEDS_CLARIFICATION'
     | 'DATA_UNAVAILABLE'
     | 'INTERNAL_ERROR';
   suggestions?: string[];
   /** Set with CANNOT_ANSWER_AS_ASKED: what the user can change to get an answer. */
   how_to_fix?: string[];
+  /** Set with NEEDS_CLARIFICATION: unambiguous rewrites to pick from. */
+  interpretations?: string[];
   queryTime?: number;
 }

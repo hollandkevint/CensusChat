@@ -39,6 +39,8 @@ export interface QueryReceipt {
   vintage: string | null;
   rowCount: number;
   measures: Array<{ id: string; name: string; definition: string }>;
+  /** SQL drafts run: 1, or 2 when a validator rejection was repaired. */
+  attempts: number;
   caveats: string[];
 }
 

@@ -6,7 +6,7 @@ import { getVintageLabelForQuery, tablesReferencedBy } from '../utils/dataVintag
 import { QueryReceipt } from '../models/query.models';
 import { HealthcareMeasure, measuresUsed } from '../measures/healthcareMeasures';
 import { randomUUID } from 'crypto';
-import { ModelUsage, estimateCostUsd, outcomeForStatus, recordQueryTrace } from '../utils/queryTrace';
+import { ModelUsage, addUsage, estimateCostUsd, outcomeForStatus, recordQueryTrace } from '../utils/queryTrace';
 import { getDuckDBPool } from '../utils/duckdbPool';
 import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
@@ -38,6 +38,16 @@ class CannotAnswerError extends Error {
 }
 
 const ROW_CAP = 1000;
+/** Repair attempts after the validator rejects the model's SQL. */
+const MAX_REPAIRS = 1;
+
+/** The question has several readings that change the numbers. */
+class NeedsClarificationError extends Error {
+  constructor(readonly interpretations: string[]) {
+    super('The question can be read more than one way.');
+    this.name = 'NeedsClarificationError';
+  }
+}
 
 /** Plain-language caveats a reader needs before acting on these numbers. */
 function receiptCaveats(measures: HealthcareMeasure[], rowCount: number): string[] {
@@ -234,6 +244,12 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         console.log('✅ MCP analysis complete:', analysis);
         traced.usage = analysis.usage;
 
+        // An ambiguous question gets the readings back, not a guess.
+        const interpretations = analysis.interpretations?.filter((i) => i.trim()) ?? [];
+        if (!analysis.sqlQuery?.trim() && interpretations.length >= 2) {
+          throw new NeedsClarificationError(interpretations);
+        }
+
         // Step 1.5: Check if this is a healthcare analytics request that should use MCP tools
         const useHealthcareAnalytics = analysis.analysis.intent === 'demographics' &&
           (query.toLowerCase().includes('medicare') ||
@@ -277,22 +293,25 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
             // Run the model's SQL as written. If there is none, refuse: never
             // patch or replace it with a query for a different question.
-            const sqlQuery = analysis.sqlQuery?.trim();
+            let sqlQuery = analysis.sqlQuery?.trim();
             if (!sqlQuery) {
               throw new CannotAnswerError('No SQL was generated for this question.', REPHRASE_HINTS);
             }
 
-            // NEW: Use MCP client to validate and execute SQL
             console.log('🔒 Validating SQL with MCP security layer...');
             const mcpClient = getCensusChat_MCPClient();
-            // HTTP client auto-initializes on first call
 
-            const mcpResult = await mcpClient.executeQuery(sqlQuery);
+            // Execute, observe, and repair at most MAX_REPAIRS times. The model
+            // sees exactly why the validator rejected its SQL; it never sees a
+            // substitute query, and the loop never widens what is asked.
+            let attempts = 0;
+            let mcpResult;
+            for (;;) {
+              attempts++;
+              mcpResult = await mcpClient.executeQuery(sqlQuery);
+              if (mcpResult.success) break;
 
-            if (!mcpResult.success) {
-              // Log validation failure
-              const auditLogger = getAuditLogger();
-              auditLogger.logValidationFailure(
+              getAuditLogger().logValidationFailure(
                 query,
                 sqlQuery,
                 mcpResult.validationErrors || [{ message: mcpResult.error }]
@@ -304,13 +323,28 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
                 throw new DataUnavailableError(mcpResult.error || 'Unknown error');
               }
               console.error('❌ MCP validation failed:', mcpResult.validationErrors);
-              throw new CannotAnswerError(
-                'The generated SQL did not pass the security validator.',
-                [
-                  ...mcpResult.validationErrors.map((e: { message?: string }) => e.message || String(e)),
-                  ...REPHRASE_HINTS,
-                ]
+              const problems: string[] = mcpResult.validationErrors.map(
+                (e: { message?: string }) => e.message || String(e)
               );
+              const refuse = () =>
+                new CannotAnswerError('The generated SQL did not pass the security validator.', [
+                  ...problems,
+                  ...REPHRASE_HINTS,
+                ]);
+              if (attempts > MAX_REPAIRS) throw refuse();
+
+              let repaired;
+              try {
+                repaired = await anthropicService.repairQuery(query, sqlQuery, problems);
+              } catch (repairError) {
+                console.warn('⚠️ SQL repair failed:', repairError);
+                throw refuse();
+              }
+              traced.usage = addUsage(traced.usage, repaired?.usage);
+              const next = repaired?.sqlQuery?.trim();
+              if (!next) throw refuse();
+              console.log('🔁 Retrying with repaired SQL');
+              sqlQuery = next;
             }
 
             data = mcpResult.result.data;
@@ -334,6 +368,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               vintage: loadedVintage,
               rowCount: totalRecords,
               measures: measures.map(({ id, name, definition }) => ({ id, name, definition })),
+              attempts,
               caveats: receiptCaveats(measures, totalRecords),
             };
             traced.receipt = receipt;
@@ -382,7 +417,13 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           }
         };
       } catch (error) {
-        if (error instanceof DataUnavailableError || error instanceof CannotAnswerError) throw error;
+        if (
+          error instanceof DataUnavailableError ||
+          error instanceof CannotAnswerError ||
+          error instanceof NeedsClarificationError
+        ) {
+          throw error;
+        }
         throw new Error(`Query processing failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
     };
@@ -417,6 +458,17 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         error: 'DATA_UNAVAILABLE',
         queryTime,
         fallbackUsed: false
+      });
+    }
+
+    if (error instanceof NeedsClarificationError) {
+      return res.status(422).json({
+        success: false,
+        message: 'Your question can be read more than one way, and the readings give different numbers. Which one did you mean?',
+        error: 'NEEDS_CLARIFICATION',
+        interpretations: error.interpretations,
+        how_to_fix: error.interpretations,
+        queryTime,
       });
     }
 

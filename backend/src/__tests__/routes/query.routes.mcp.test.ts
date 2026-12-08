@@ -34,8 +34,9 @@ jest.mock('@modelcontextprotocol/ext-apps/server', () => ({
 // auto-mocks) keep the real modules — and any ESM/DuckDB they pull in — from
 // loading. Vars are `mock`-prefixed so jest's hoist lint allows the reference.
 const mockAnalyzeQuery = jest.fn();
+const mockRepairQuery = jest.fn();
 jest.mock('../../services/anthropicService', () => ({
-  anthropicService: { analyzeQuery: mockAnalyzeQuery },
+  anthropicService: { analyzeQuery: mockAnalyzeQuery, repairQuery: mockRepairQuery },
 }));
 
 const mockHealthcareExecuteQuery = jest.fn();
@@ -83,6 +84,7 @@ describe('Query Routes - MCP Integration', () => {
     // clearAllMocks (mockClear) does not drain queued mock*ValueOnce results.
     // Reset each collaborator so an unconsumed "once" cannot leak forward.
     mockAnalyzeQuery.mockReset();
+    mockRepairQuery.mockReset();
     mockHealthcareExecuteQuery.mockReset();
     mockMcpExecuteQuery.mockReset();
     mockAnalyzeQuery.mockResolvedValue(analysisFor(['Florida']));
@@ -550,6 +552,68 @@ describe('Query Routes - MCP Integration', () => {
       await request(app).post('/api/v1/queries').send({ query: 'weather in Ohio' }).expect(422);
       await new Promise((r) => setImmediate(r));
       expect(traces()[0].outcome).toBe('refused');
+    });
+  });
+  describe('Repair once, then clarify', () => {
+    const rejected = {
+      success: false,
+      error: 'SQL validation failed',
+      validationErrors: [{ message: 'Column state_code is not allowed in county_data' }],
+    };
+    const badSql = "SELECT county_name FROM county_data WHERE state_code = 'FL'";
+    const goodSql = "SELECT county_name FROM county_data WHERE state_name = 'Florida' LIMIT 100";
+
+    it('repairs rejected SQL once using the validator errors, then answers', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor(['Florida']), sqlQuery: badSql });
+      mockRepairQuery.mockResolvedValueOnce({ ...analysisFor(['Florida']), sqlQuery: goodSql });
+      mockMcpExecuteQuery.mockResolvedValueOnce(rejected).mockResolvedValueOnce({
+        success: true,
+        result: { data: [{ county_name: 'Pinellas' }], metadata: { rowCount: 1, sanitizedSQL: goodSql } },
+      });
+
+      const response = await request(app).post('/api/v1/queries').send({ query: 'counties in Florida' }).expect(200);
+
+      expect(mockRepairQuery).toHaveBeenCalledTimes(1);
+      expect(mockRepairQuery.mock.calls[0][1]).toBe(badSql);
+      expect(mockRepairQuery.mock.calls[0][2]).toEqual(['Column state_code is not allowed in county_data']);
+      expect(mockMcpExecuteQuery.mock.calls.map((c) => c[0])).toEqual([badSql, goodSql]);
+      expect(response.body.metadata.receipt.attempts).toBe(2);
+    });
+
+    it('stops after one repair and refuses if the repair is also rejected', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor(['Florida']), sqlQuery: badSql });
+      mockRepairQuery.mockResolvedValueOnce({ ...analysisFor(['Florida']), sqlQuery: badSql + ' LIMIT 5' });
+      mockMcpExecuteQuery.mockResolvedValue(rejected);
+
+      const response = await request(app).post('/api/v1/queries').send({ query: 'counties in Florida' }).expect(422);
+
+      expect(response.body.error).toBe('CANNOT_ANSWER_AS_ASKED');
+      expect(mockRepairQuery).toHaveBeenCalledTimes(1);
+      expect(mockMcpExecuteQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks which reading the user meant instead of guessing', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({
+        ...analysisFor(['Tampa Bay']),
+        sqlQuery: '',
+        interpretations: [
+          'Seniors 65+ in Hillsborough, Pinellas, Pasco and Hernando counties',
+          'Seniors 65+ in the 8-county Tampa Bay region, including Polk, Manatee, Sarasota and Citrus',
+        ],
+      });
+
+      const response = await request(app).post('/api/v1/queries').send({ query: 'seniors in Tampa Bay' }).expect(422);
+
+      expect(response.body.error).toBe('NEEDS_CLARIFICATION');
+      expect(response.body.interpretations).toHaveLength(2);
+      expect(mockRepairQuery).not.toHaveBeenCalled();
+      expect(mockMcpExecuteQuery).not.toHaveBeenCalled();
+    });
+
+    it('does not spend a repair call when the model judged the question unanswerable', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor(['Ohio']), sqlQuery: '' });
+      await request(app).post('/api/v1/queries').send({ query: 'weather in Ohio' }).expect(422);
+      expect(mockRepairQuery).not.toHaveBeenCalled();
     });
   });
 });
