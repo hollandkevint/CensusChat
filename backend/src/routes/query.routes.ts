@@ -191,12 +191,19 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
            query.toLowerCase().includes('eligibility'));
 
         console.log('🗄️ Starting data query section...');
-        // Step 2: Try healthcare analytics first if applicable, then DuckDB, then mock data
+        // Step 2: Try healthcare analytics first if applicable, then DuckDB
         let data: any[] = [];
         let totalRecords = 0;
         let dataSource = '';
         let usedDuckDB = false;
         let usedMCPAnalytics = false;
+        // When the model's SQL can't run as-is, we patch or replace it with a
+        // generic query before executing. That still answers *a* question,
+        // just not necessarily the one asked — so it must be disclosed to the
+        // caller, not reported as if the model's own SQL ran unmodified.
+        let usedFallbackQuery = false;
+        let fallbackReason: string | undefined;
+        let executedSqlQuery: string | undefined;
 
         // Try MCP healthcare analytics first if applicable
         if (useHealthcareAnalytics) {
@@ -231,12 +238,18 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               console.warn('⚠️  Anthropic SQL uses wrong table, fixing...');
               sqlQuery = sqlQuery.replace(/census_data/g, 'county_data');
               sqlQuery = sqlQuery.replace(/state_code/g, 'state_name');
+              usedFallbackQuery = true;
+              fallbackReason = 'The generated SQL referenced the wrong table/column names; they were rewritten to match the schema.';
             }
 
             // If no SQL or it looks invalid, use intelligent fallback
             if (!sqlQuery || sqlQuery.includes('census_data')) {
               console.log('🔄 Using intelligent fallback query based on analysis');
               const stateName = analysis?.analysis?.filters?.state;
+              usedFallbackQuery = true;
+              fallbackReason = stateName
+                ? `The generated SQL was missing or invalid, so a generic county lookup for ${stateName} ran instead. This may not match your exact question.`
+                : 'The generated SQL was missing or invalid, so a generic county lookup ran instead. This may not match your exact question.';
 
               if (stateName) {
                 sqlQuery = `
@@ -291,6 +304,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
             data = mcpResult.result.data;
             totalRecords = mcpResult.result.metadata.rowCount;
+            executedSqlQuery = mcpResult.result.metadata.sanitizedSQL || sqlQuery;
             // Label the vintage the DATA carries, not the one the code targets.
             // An unstamped DB predates vintage tracking, so claim nothing.
             const loadedVintage = await getVintageLabelForQuery(
@@ -332,7 +346,9 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
         return {
           success: true,
-          message: `Found ${totalRecords} records matching your query`,
+          message: usedFallbackQuery
+            ? `Found ${totalRecords} records, but the query had to be corrected before it could run: ${fallbackReason}`
+            : `Found ${totalRecords} records matching your query`,
           data,
           metadata: {
             queryTime,
@@ -340,6 +356,9 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             dataSource,
             usedDuckDB,
             usedMCPAnalytics,
+            usedFallbackQuery,
+            fallbackReason,
+            executedSqlQuery,
             analysis
           }
         };

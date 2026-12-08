@@ -164,37 +164,14 @@ export class HealthcareAnalyticsModule {
   }
 
   private async executeDirectQuery(pattern: QueryTranslationPattern): Promise<any[]> {
-    // For now, return mock data since we're focused on the FDB-MCP architecture
-    // In a production environment, this would connect to the actual DuckDB pool
-    console.log('📋 Executing direct query with pattern:', pattern.sqlPattern.substring(0, 100));
-
-    // Mock data that matches the expected structure
-    return [
-      {
-        county: 'Miami-Dade',
-        state: 'Florida',
-        population_total: 2716940,
-        population_65_plus: 486234,
-        median_household_income: 52800,
-        medicare_eligible_rate: 17.9
-      },
-      {
-        county: 'Broward',
-        state: 'Florida',
-        population_total: 1944375,
-        population_65_plus: 312567,
-        median_household_income: 59734,
-        medicare_eligible_rate: 16.1
-      },
-      {
-        county: 'Palm Beach',
-        state: 'Florida',
-        population_total: 1496770,
-        population_65_plus: 278901,
-        median_household_income: 64863,
-        medicare_eligible_rate: 18.6
-      }
-    ];
+    // This branch has no DuckDB connection of its own yet. It used to return
+    // hardcoded Miami-Dade/Broward/Palm Beach rows labeled as if they came
+    // from "CensusChat Demographics Database" for ANY query, regardless of
+    // the geography asked for — a silent fabrication. Never substitute
+    // sample rows for real data: throw so the caller (query.routes.ts) falls
+    // back to the real DuckDB query path instead of serving invented numbers.
+    console.log('📋 Direct demographics query has no data source yet, pattern:', pattern.sqlPattern.substring(0, 100));
+    throw new Error('General demographics queries are not yet served by the healthcare analytics module');
   }
 
   async validateQuery(query: string): Promise<{ isValid: boolean; errors: string[] }> {
