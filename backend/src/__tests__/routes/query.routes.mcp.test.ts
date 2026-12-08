@@ -508,4 +508,48 @@ describe('Query Routes - MCP Integration', () => {
       expect(response.body.metadata).not.toHaveProperty('usedFallbackQuery');
     });
   });
+  describe('Query trace', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-'));
+      process.env.QUERY_TRACE_DIR = dir;
+    });
+    afterEach(() => {
+      delete process.env.QUERY_TRACE_DIR;
+    });
+    const traces = () =>
+      fs.readFileSync(path.join(dir, 'query-trace.jsonl'), 'utf8').trim().split('\n').map((l: string) => JSON.parse(l));
+
+    it('records an answered query with tokens, cost and the trace id it returned', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({
+        ...analysisFor(['Florida']),
+        usage: { model: 'claude-opus-5-5', inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, latencyMs: 800 },
+      });
+      mockMcpExecuteQuery.mockResolvedValueOnce({
+        success: true,
+        result: { data: [{ county_name: 'Pinellas' }], metadata: { rowCount: 1, sanitizedSQL: 'SELECT county_name FROM county_data LIMIT 50' } },
+      });
+
+      const response = await request(app).post('/api/v1/queries').send({ query: 'counties in Florida' }).expect(200);
+      await new Promise((r) => setImmediate(r));
+
+      const [trace] = traces();
+      expect(trace.traceId).toBe(response.body.metadata.traceId);
+      expect(trace.outcome).toBe('answered');
+      expect(trace.usage.outputTokens).toBe(500);
+      expect(trace.costUsd).toBeCloseTo(0.014, 6);
+      expect(trace.executedSql).toContain('county_data');
+      expect(trace.rowCount).toBe(1);
+    });
+
+    it('records a refusal', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor(['Ohio']), sqlQuery: '' });
+      await request(app).post('/api/v1/queries').send({ query: 'weather in Ohio' }).expect(422);
+      await new Promise((r) => setImmediate(r));
+      expect(traces()[0].outcome).toBe('refused');
+    });
+  });
 });

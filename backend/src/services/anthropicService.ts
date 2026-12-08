@@ -8,6 +8,7 @@ import {
   wrapUntrusted,
 } from './claudeClient';
 import { renderMeasuresForPrompt } from '../measures/healthcareMeasures';
+import { ModelUsage } from '../utils/queryTrace';
 
 const QueryAnalysisSchema = z.object({
   intent: z.enum(['demographics', 'geography', 'comparison', 'unknown']),
@@ -48,7 +49,10 @@ const JudgeSchema = z.object({
 });
 
 export type QueryAnalysis = z.infer<typeof QueryAnalysisSchema>;
-export type CensusQueryResponse = z.infer<typeof CensusQueryResponseSchema>;
+export type CensusQueryResponse = z.infer<typeof CensusQueryResponseSchema> & {
+  /** Token use and latency of the analysis call, for the query trace. */
+  usage?: ModelUsage;
+};
 export type JudgeResult = z.infer<typeof JudgeSchema>;
 
 /**
@@ -109,6 +113,7 @@ class AnthropicService {
       return this.getFallbackResponse(userQuery);
     }
 
+    const startedAt = Date.now();
     try {
       const response = await client.beta.messages.parse({
         model: CLAUDE_MODEL,
@@ -137,7 +142,18 @@ class AnthropicService {
       if (!response.parsed_output) {
         throw new Error('Claude returned no parseable analysis');
       }
-      return response.parsed_output;
+      // Usage feeds the trace only; its absence must never fail the answer.
+      const usage: ModelUsage | undefined = response.usage
+        ? {
+            model: response.model ?? CLAUDE_MODEL,
+            inputTokens: response.usage.input_tokens,
+            outputTokens: response.usage.output_tokens,
+            cacheReadTokens: response.usage.cache_read_input_tokens ?? 0,
+            cacheWriteTokens: response.usage.cache_creation_input_tokens ?? 0,
+            latencyMs: Date.now() - startedAt,
+          }
+        : undefined;
+      return { ...response.parsed_output, usage };
     } catch (error) {
       console.error('Anthropic API error:', error);
       throw new Error(`Query analysis failed: ${error instanceof Error ? error.message : 'Unknown error'}`);

@@ -5,6 +5,8 @@ import { FallbackService, CensusApiErrorType } from '../services/fallbackService
 import { getVintageLabelForQuery, tablesReferencedBy } from '../utils/dataVintage';
 import { QueryReceipt } from '../models/query.models';
 import { HealthcareMeasure, measuresUsed } from '../measures/healthcareMeasures';
+import { randomUUID } from 'crypto';
+import { ModelUsage, estimateCostUsd, outcomeForStatus, recordQueryTrace } from '../utils/queryTrace';
 import { getDuckDBPool } from '../utils/duckdbPool';
 import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
@@ -129,6 +131,24 @@ async function tryHealthcareAnalytics(query: string, analysis: any): Promise<any
 // POST /api/v1/queries
 router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
   const startTime = Date.now();
+  const traceId = randomUUID();
+  const traced: { usage?: ModelUsage; receipt?: QueryReceipt } = {};
+  res.on('finish', () => {
+    recordQueryTrace({
+      traceId,
+      timestamp: new Date(startTime).toISOString(),
+      question: typeof req.body?.query === 'string' ? req.body.query : '',
+      outcome: outcomeForStatus(res.statusCode),
+      httpStatus: res.statusCode,
+      latencyMs: Date.now() - startTime,
+      usage: traced.usage,
+      costUsd: estimateCostUsd(traced.usage),
+      executedSql: traced.receipt?.executedSql,
+      rowCount: traced.receipt?.rowCount,
+      vintage: traced.receipt?.vintage,
+      measures: traced.receipt?.measures.map((m) => m.id),
+    });
+  });
   console.log('🔍 Query route started, processing request...');
 
   try {
@@ -212,6 +232,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           throw new Error(`MCP validation failed: ${message}`);
         }
         console.log('✅ MCP analysis complete:', analysis);
+        traced.usage = analysis.usage;
 
         // Step 1.5: Check if this is a healthcare analytics request that should use MCP tools
         const useHealthcareAnalytics = analysis.analysis.intent === 'demographics' &&
@@ -315,6 +336,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               measures: measures.map(({ id, name, definition }) => ({ id, name, definition })),
               caveats: receiptCaveats(measures, totalRecords),
             };
+            traced.receipt = receipt;
 
             // Log successful execution
             const auditLogger = getAuditLogger();
@@ -355,6 +377,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             usedDuckDB,
             usedMCPAnalytics,
             receipt,
+            traceId,
             analysis
           }
         };

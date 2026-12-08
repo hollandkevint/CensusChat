@@ -30,6 +30,7 @@
     "eval": "ts-node src/evals/query-eval.ts",
     "eval:output": "ts-node src/evals/output-evaluation-runner.ts",
     "eval:gate": "jest src/__tests__/evals/acceptanceGate.test.ts",
+    "trace:report": "ts-node src/scripts/traceReport.ts",
     "secret-scan": "files=$(git diff --cached --name-only -z | xargs -0 grep -l -E '(sk-ant-api03-[a-zA-Z0-9_-]{95}|[a-f0-9]{40})' 2>/dev/null); if [ -n \"$files\" ]; then printf '%s\\n' \"$files\"; echo '❌ ERROR: Potential API key detected! Remove before committing.'; exit 1; fi",
     "prepare": "husky"
   },
