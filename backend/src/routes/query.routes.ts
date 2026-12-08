@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { anthropicService } from '../services/anthropicService';
 import { queryRateLimit, censusApiUserRateLimit } from '../middleware/rateLimiting';
 import { FallbackService, CensusApiErrorType } from '../services/fallbackService';
-import { getVintageLabelForQuery } from '../utils/dataVintage';
+import { getVintageLabelForQuery, tablesReferencedBy } from '../utils/dataVintage';
+import { QueryReceipt } from '../models/query.models';
 import { getDuckDBPool } from '../utils/duckdbPool';
 import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
@@ -20,6 +21,37 @@ class DataUnavailableError extends Error {
     this.name = 'DataUnavailableError';
   }
 }
+
+/**
+ * The model produced no SQL, or SQL the validator rejected. We refuse rather
+ * than run a substitute query, because a substitute answers a different
+ * question than the one asked.
+ */
+class CannotAnswerError extends Error {
+  constructor(reason: string, readonly howToFix: string[]) {
+    super(reason);
+    this.name = 'CannotAnswerError';
+  }
+}
+
+const ROW_CAP = 1000;
+
+/** Plain-language caveats a reader needs before acting on these numbers. */
+function receiptCaveats(question: string, sql: string, rowCount: number): string[] {
+  const caveats: string[] = [];
+  if (/medicare/i.test(question) && /age_65_plus/i.test(sql)) {
+    caveats.push('Medicare eligibility is estimated from the age 65+ population; it is not an enrollment count.');
+  }
+  if (rowCount >= ROW_CAP) {
+    caveats.push(`Results stop at the ${ROW_CAP}-row limit; narrow the question to see everything.`);
+  }
+  return caveats;
+}
+
+const REPHRASE_HINTS = [
+  'Name the geography (for example a state or county) and the measure you want.',
+  'Ask about one measure at a time, such as population 65+ or median income.',
+];
 
 // Feature flag for Agent SDK usage (gradual rollout)
 const USE_AGENT_SDK = process.env.USE_AGENT_SDK === 'true';
@@ -197,13 +229,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         let dataSource = '';
         let usedDuckDB = false;
         let usedMCPAnalytics = false;
-        // When the model's SQL can't run as-is, we patch or replace it with a
-        // generic query before executing. That still answers *a* question,
-        // just not necessarily the one asked — so it must be disclosed to the
-        // caller, not reported as if the model's own SQL ran unmodified.
-        let usedFallbackQuery = false;
-        let fallbackReason: string | undefined;
-        let executedSqlQuery: string | undefined;
+        let receipt: QueryReceipt | undefined;
 
         // Try MCP healthcare analytics first if applicable
         if (useHealthcareAnalytics) {
@@ -230,51 +256,11 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           try {
             console.log('🐦 Attempting DuckDB query with MCP validation...');
 
-            // Use the MCP-generated SQL query (with fallback to default)
-            let sqlQuery = analysis.sqlQuery;
-
-            // Validate SQL has the correct table name
-            if (sqlQuery && !sqlQuery.includes('county_data')) {
-              console.warn('⚠️  Anthropic SQL uses wrong table, fixing...');
-              sqlQuery = sqlQuery.replace(/census_data/g, 'county_data');
-              sqlQuery = sqlQuery.replace(/state_code/g, 'state_name');
-              usedFallbackQuery = true;
-              fallbackReason = 'The generated SQL referenced the wrong table/column names; they were rewritten to match the schema.';
-            }
-
-            // If no SQL or it looks invalid, use intelligent fallback
-            if (!sqlQuery || sqlQuery.includes('census_data')) {
-              console.log('🔄 Using intelligent fallback query based on analysis');
-              const stateName = analysis?.analysis?.filters?.state;
-              usedFallbackQuery = true;
-              fallbackReason = stateName
-                ? `The generated SQL was missing or invalid, so a generic county lookup for ${stateName} ran instead. This may not match your exact question.`
-                : 'The generated SQL was missing or invalid, so a generic county lookup ran instead. This may not match your exact question.';
-
-              if (stateName) {
-                sqlQuery = `
-                  SELECT
-                    county_name,
-                    state_name,
-                    population,
-                    median_income,
-                    poverty_rate
-                  FROM county_data
-                  WHERE state_name = '${stateName}'
-                  LIMIT 100
-                `;
-              } else {
-                sqlQuery = `
-                  SELECT
-                    county_name,
-                    state_name,
-                    population,
-                    median_income,
-                    poverty_rate
-                  FROM county_data
-                  LIMIT 50
-                `;
-              }
+            // Run the model's SQL as written. If there is none, refuse: never
+            // patch or replace it with a query for a different question.
+            const sqlQuery = analysis.sqlQuery?.trim();
+            if (!sqlQuery) {
+              throw new CannotAnswerError('No SQL was generated for this question.', REPHRASE_HINTS);
             }
 
             // NEW: Use MCP client to validate and execute SQL
@@ -293,18 +279,24 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
                 mcpResult.validationErrors || [{ message: mcpResult.error }]
               );
 
-              // Rejected SQL is the caller's problem (400). Anything else, such as
-              // a database or transport error, means the data is unavailable (503).
+              // Rejected SQL means we cannot answer as asked (422). Anything else,
+              // such as a database or transport error, means the data is unavailable (503).
               if (!mcpResult.validationErrors?.length) {
                 throw new DataUnavailableError(mcpResult.error || 'Unknown error');
               }
               console.error('❌ MCP validation failed:', mcpResult.validationErrors);
-              throw new Error(`MCP validation failed: ${mcpResult.error || 'Unknown error'}`);
+              throw new CannotAnswerError(
+                'The generated SQL did not pass the security validator.',
+                [
+                  ...mcpResult.validationErrors.map((e: { message?: string }) => e.message || String(e)),
+                  ...REPHRASE_HINTS,
+                ]
+              );
             }
 
             data = mcpResult.result.data;
             totalRecords = mcpResult.result.metadata.rowCount;
-            executedSqlQuery = mcpResult.result.metadata.sanitizedSQL || sqlQuery;
+            const executedSql = mcpResult.result.metadata.sanitizedSQL || sqlQuery;
             // Label the vintage the DATA carries, not the one the code targets.
             // An unstamped DB predates vintage tracking, so claim nothing.
             const loadedVintage = await getVintageLabelForQuery(
@@ -315,6 +307,14 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               ? `DuckDB Production (MCP Validated) · ${loadedVintage}`
               : 'DuckDB Production (MCP Validated)';
             usedDuckDB = true;
+            receipt = {
+              executedSql,
+              source: 'model',
+              table: tablesReferencedBy(executedSql).join(', '),
+              vintage: loadedVintage,
+              rowCount: totalRecords,
+              caveats: receiptCaveats(query, executedSql, totalRecords),
+            };
 
             // Log successful execution
             const auditLogger = getAuditLogger();
@@ -335,7 +335,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             // Never substitute sample rows for real data. A failed lookup is
             // reported as unavailable so nobody acts on invented numbers.
             const reason = duckDbError instanceof Error ? duckDbError.message : String(duckDbError);
-            if (duckDbError instanceof DataUnavailableError || reason.startsWith('MCP validation failed')) {
+            if (duckDbError instanceof DataUnavailableError || duckDbError instanceof CannotAnswerError) {
               throw duckDbError;
             }
             throw new DataUnavailableError(reason);
@@ -346,9 +346,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
         return {
           success: true,
-          message: usedFallbackQuery
-            ? `Found ${totalRecords} records, but the query had to be corrected before it could run: ${fallbackReason}`
-            : `Found ${totalRecords} records matching your query`,
+          message: `Found ${totalRecords} records matching your query`,
           data,
           metadata: {
             queryTime,
@@ -356,14 +354,12 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             dataSource,
             usedDuckDB,
             usedMCPAnalytics,
-            usedFallbackQuery,
-            fallbackReason,
-            executedSqlQuery,
+            receipt,
             analysis
           }
         };
       } catch (error) {
-        if (error instanceof DataUnavailableError) throw error;
+        if (error instanceof DataUnavailableError || error instanceof CannotAnswerError) throw error;
         throw new Error(`Query processing failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
     };
@@ -398,6 +394,16 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         error: 'DATA_UNAVAILABLE',
         queryTime,
         fallbackUsed: false
+      });
+    }
+
+    if (error instanceof CannotAnswerError) {
+      return res.status(422).json({
+        success: false,
+        message: `I could not answer this question as asked. ${error.message} No substitute query was run.`,
+        error: 'CANNOT_ANSWER_AS_ASKED',
+        how_to_fix: error.howToFix,
+        queryTime,
       });
     }
 

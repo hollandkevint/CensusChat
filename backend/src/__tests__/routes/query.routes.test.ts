@@ -189,7 +189,7 @@ describe('POST /api/v1/queries', () => {
     expect(response.body.message).toContain('took too long');
   }, 10000);
 
-  it('should return 400 VALIDATION_ERROR, not sample data, when MCP rejects the SQL', async () => {
+  it('should return 422 CANNOT_ANSWER_AS_ASKED, not sample data, when MCP rejects the SQL', async () => {
     mockAnthropicService.analyzeQuery.mockResolvedValue(buildAnalysis());
     mockExecuteQuery.mockResolvedValue({
       success: false,
@@ -201,9 +201,10 @@ describe('POST /api/v1/queries', () => {
       .post('/api/v1/queries')
       .send({ query: 'Show me population data' });
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(422);
     expect(response.body.success).toBe(false);
-    expect(response.body.error).toBe('VALIDATION_ERROR');
+    expect(response.body.error).toBe('CANNOT_ANSWER_AS_ASKED');
+    expect(response.body.how_to_fix).toEqual(expect.arrayContaining(['Table not allowed']));
     expect(response.body.data).toBeUndefined();
   });
 

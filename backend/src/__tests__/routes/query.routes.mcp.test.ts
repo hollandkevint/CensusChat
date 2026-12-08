@@ -384,26 +384,88 @@ describe('Query Routes - MCP Integration', () => {
     });
   });
 
-  describe('Fallback Query Disclosure', () => {
-    it('discloses when the wrong table name was rewritten', async () => {
-      mockAnalyzeQuery.mockResolvedValueOnce({
+  describe('Refuse instead of substituting', () => {
+    function analysisWithSql(sqlQuery: string, state = 'Texas') {
+      return {
         analysis: {
           intent: 'demographics' as const,
-          entities: { locations: ['Florida'] },
-          filters: { state: 'Florida' },
+          entities: { locations: [state] },
+          filters: { state },
           outputFormat: 'table' as const,
           confidence: 0.9,
         },
-        // Deliberately the wrong table name, to exercise the regex patch path.
-        sqlQuery: "SELECT county_name FROM census_data WHERE state_code = 'FL'",
+        sqlQuery,
         explanation: 'test',
+      };
+    }
+
+    it('returns 422 CANNOT_ANSWER_AS_ASKED and runs nothing when the model gave no SQL', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce(analysisWithSql(''));
+
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Something unanswerable in Texas' })
+        .expect(422);
+
+      expect(response.body.success).toBe(false);
+      expect(response.body.error).toBe('CANNOT_ANSWER_AS_ASKED');
+      expect(response.body.how_to_fix.length).toBeGreaterThan(0);
+      expect(response.body.data).toBeUndefined();
+      // No substitute query of any kind reached the database.
+      expect(mockMcpExecuteQuery).not.toHaveBeenCalled();
+    });
+
+    it('returns 422 with the validator errors as fixes when MCP rejects the model SQL', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce(
+        analysisWithSql("SELECT county_name FROM census_data WHERE state_code = 'FL'", 'Florida')
+      );
+      mockMcpExecuteQuery.mockResolvedValueOnce({
+        success: false,
+        error: 'SQL validation failed',
+        validationErrors: [{ message: 'Table census_data is not allowed' }],
       });
 
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Show me counties in Florida' })
+        .expect(422);
+
+      expect(response.body.error).toBe('CANNOT_ANSWER_AS_ASKED');
+      expect(response.body.how_to_fix).toEqual(
+        expect.arrayContaining([expect.stringContaining('census_data is not allowed')])
+      );
+      // Exactly one execution attempt, with the model's SQL untouched.
+      expect(mockMcpExecuteQuery).toHaveBeenCalledTimes(1);
+      expect(mockMcpExecuteQuery.mock.calls[0][0]).toContain('census_data');
+    });
+
+    it('runs valid block-group SQL unchanged', async () => {
+      const blockGroupSql =
+        "SELECT geoid, state_code, population FROM block_group_data_expanded WHERE state_code = '12' LIMIT 10";
+      mockAnalyzeQuery.mockResolvedValueOnce(analysisWithSql(blockGroupSql, 'Florida'));
+      mockMcpExecuteQuery.mockResolvedValueOnce({
+        success: true,
+        result: {
+          data: [{ geoid: '120570001001', state_code: '12', population: 1200 }],
+          metadata: { rowCount: 1, sanitizedSQL: blockGroupSql },
+        },
+      });
+
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Block groups in Florida' })
+        .expect(200);
+
+      expect(mockMcpExecuteQuery).toHaveBeenCalledWith(blockGroupSql);
+      expect(response.body.metadata.receipt.table).toBe('block_group_data_expanded');
+    });
+
+    it('attaches a receipt describing what actually ran', async () => {
       mockMcpExecuteQuery.mockResolvedValueOnce({
         success: true,
         result: {
           data: [{ county_name: 'Miami-Dade' }],
-          metadata: { rowCount: 1, sanitizedSQL: 'SELECT county_name FROM county_data' },
+          metadata: { rowCount: 1, sanitizedSQL: 'SELECT county_name FROM county_data LIMIT 50' },
         },
       });
 
@@ -412,61 +474,17 @@ describe('Query Routes - MCP Integration', () => {
         .send({ query: 'Show me counties in Florida' })
         .expect(200);
 
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedFallbackQuery).toBe(true);
-      expect(response.body.metadata.fallbackReason).toContain('rewritten');
-      expect(response.body.message).toContain('had to be corrected');
-    });
-
-    it('discloses when the SQL was missing and a generic query ran instead', async () => {
-      mockAnalyzeQuery.mockResolvedValueOnce({
-        analysis: {
-          intent: 'demographics' as const,
-          entities: { locations: ['Texas'] },
-          filters: { state: 'Texas' },
-          outputFormat: 'table' as const,
-          confidence: 0.9,
-        },
-        sqlQuery: '',
-        explanation: 'test',
-      });
-
-      mockMcpExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        result: {
-          data: [{ county_name: 'Travis' }],
-          metadata: { rowCount: 1, sanitizedSQL: 'SELECT ... FROM county_data' },
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Something unanswerable' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedFallbackQuery).toBe(true);
-      expect(response.body.metadata.fallbackReason).toContain('Texas');
-      expect(response.body.message).toContain('had to be corrected');
-    });
-
-    it('does not disclose a fallback when the model SQL ran as-is', async () => {
-      mockMcpExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        result: {
-          data: [{ county_name: 'Miami-Dade' }],
-          metadata: { rowCount: 1, sanitizedSQL: 'SELECT county_name FROM county_data' },
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Show me counties in Florida' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedFallbackQuery).toBe(false);
-      expect(response.body.message).not.toContain('had to be corrected');
+      const receipt = response.body.metadata.receipt;
+      expect(receipt).toEqual(
+        expect.objectContaining({
+          executedSql: 'SELECT county_name FROM county_data LIMIT 50',
+          source: 'model',
+          table: 'county_data',
+          rowCount: 1,
+        })
+      );
+      expect(Array.isArray(receipt.caveats)).toBe(true);
+      expect(response.body.metadata).not.toHaveProperty('usedFallbackQuery');
     });
   });
 });

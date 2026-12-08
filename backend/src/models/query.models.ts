@@ -9,6 +9,20 @@ export interface QueryRequest {
   };
 }
 
+/**
+ * What actually produced an answer: the SQL that ran, the tables it read, the
+ * data vintage (null when the data carries no single stamped vintage), and
+ * plain-language caveats a reader needs before acting on the numbers.
+ */
+export interface QueryReceipt {
+  executedSql: string;
+  source: 'model';
+  table: string;
+  vintage: string | null;
+  rowCount: number;
+  caveats: string[];
+}
+
 export interface QueryResponse {
   success: boolean;
   message: string;
@@ -21,6 +35,7 @@ export interface QueryResponse {
     confidenceLevel?: number;
     marginOfError?: number;
     analysis?: QueryAnalysis;
+    receipt?: QueryReceipt;
   };
   error?: string;
   suggestions?: string[];
@@ -29,7 +44,15 @@ export interface QueryResponse {
 export interface QueryErrorResponse {
   success: false;
   message: string;
-  error: 'INVALID_INPUT' | 'TIMEOUT' | 'VALIDATION_ERROR' | 'INTERNAL_ERROR';
+  error:
+    | 'INVALID_INPUT'
+    | 'TIMEOUT'
+    | 'VALIDATION_ERROR'
+    | 'CANNOT_ANSWER_AS_ASKED'
+    | 'DATA_UNAVAILABLE'
+    | 'INTERNAL_ERROR';
   suggestions?: string[];
+  /** Set with CANNOT_ANSWER_AS_ASKED: what the user can change to get an answer. */
+  how_to_fix?: string[];
   queryTime?: number;
 }

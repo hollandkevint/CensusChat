@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The query route no longer answers a different question than the one asked. It used to replace missing or rejected model SQL with a generic county lookup (built by string interpolation) and patch table names with regex. It now returns `422 CANNOT_ANSWER_AS_ASKED` with `how_to_fix` suggestions and runs nothing.
+- The healthcare analytics module no longer returns hardcoded Miami-Dade, Broward and Palm Beach rows for any query.
+- Removed the unused mock-data fallback strategy from `fallbackService`.
+
+### Added
+- Every successful answer carries `metadata.receipt`: the SQL that ran, the tables, the data vintage (null when unstamped), the row count, and caveats such as "65+ is not Medicare enrollment". The chat shows it under "How this was computed".
+- A tripwire test fails if hardcoded county rows or string-built SQL return to the serving path.
+
 ## [0.3.0] - 2026-12-08
 
 Brings CensusChat in line with Anthropic's published engineering guidance on tools, structured output, evals, and agent containment.

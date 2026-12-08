@@ -228,7 +228,7 @@ describe('Census API Integration Tests', () => {
   });
 
   describe('Query Processing with Fallback', () => {
-    it('should reject invalid SQL with a 400 and never substitute sample data', async () => {
+    it('should refuse invalid SQL with a 422 and never substitute sample data', async () => {
       mockExecuteQuery.mockResolvedValue({
         success: false,
         error: 'Table not allowed',
@@ -241,9 +241,10 @@ describe('Census API Integration Tests', () => {
           query: 'Show me Medicare eligible seniors in Florida with income over $50k'
         });
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(422);
       expect(response.body.success).toBe(false);
-      expect(response.body.error).toBe('VALIDATION_ERROR');
+      expect(response.body.error).toBe('CANNOT_ANSWER_AS_ASKED');
+      expect(response.body.how_to_fix).toEqual(expect.arrayContaining(['Table not allowed']));
       expect(response.body.data).toBeUndefined();
     });
 
