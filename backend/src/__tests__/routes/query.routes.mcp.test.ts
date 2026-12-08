@@ -217,14 +217,14 @@ describe('Query Routes - MCP Integration', () => {
       expect(response.body.metadata.dataSource).toContain('DuckDB Production (MCP Validated)');
     });
 
-    it('should fall back to mock data when both MCP and DuckDB fail', async () => {
+    it('should return 503 with no sample data when both MCP analytics and DuckDB fail', async () => {
       mockHealthcareExecuteQuery.mockResolvedValueOnce({
         success: false,
         data: [],
         error: 'MCP service unavailable',
       });
 
-      // MCP validation/execution fails -> route falls back to mock demographics.
+      // Execution error without validation errors = data unavailable.
       mockMcpExecuteQuery.mockResolvedValueOnce({
         success: false,
         error: 'Database unavailable',
@@ -233,15 +233,11 @@ describe('Query Routes - MCP Integration', () => {
       const response = await request(app)
         .post('/api/v1/queries')
         .send({ query: 'Show me Medicare eligibility rates in Florida' })
-        .expect(200);
+        .expect(503);
 
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedMCPAnalytics).toBe(false);
-      expect(response.body.metadata.usedDuckDB).toBe(false);
-      expect(response.body.metadata.dataSource).toBe(
-        'Mock Healthcare Demographics (Foundation data simulation)'
-      );
-      expect(response.body.data).toHaveLength(5); // Mock data contains 5 counties
+      expect(response.body.success).toBe(false);
+      expect(response.body.error).toBe('DATA_UNAVAILABLE');
+      expect(response.body.data).toBeUndefined();
     });
 
     it('should not use MCP analytics for non-healthcare queries', async () => {

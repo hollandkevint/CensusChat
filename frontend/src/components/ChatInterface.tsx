@@ -396,8 +396,6 @@ export default function ChatInterface({ onQuery }: ChatInterfaceProps) {
                         queryTime: message.metadata?.queryTime || 0,
                         totalRecords: message.data.length,
                         dataSource: message.metadata?.dataSource || 'US Census Bureau',
-                        confidenceLevel: 0.95,
-                        marginOfError: 2.3,
                         executedAt: message.timestamp.toISOString()
                       }
                     }}

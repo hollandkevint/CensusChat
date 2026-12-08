@@ -14,7 +14,7 @@ CensusChat is a natural language interface for US Census data, designed for heal
   - PostgreSQL 15 - User data and sessions
   - Redis 7 - Caching and rate limiting
   - DuckDB 1.3.2 - Census data analytics
-- **AI:** Claude Sonnet 4 + Model Context Protocol (@modelcontextprotocol/sdk)
+- **AI:** Claude via `@anthropic-ai/sdk` 1.x (model set by `CLAUDE_MODEL`, default `claude-opus-5-5`; shared setup in `backend/src/services/claudeClient.ts`) + Model Context Protocol (@modelcontextprotocol/sdk)
 - **Testing:** Jest 30 + Supertest + React Testing Library
 - **Deployment:** Docker + Docker Compose
 
@@ -151,6 +151,7 @@ Required in `backend/.env`:
 ```bash
 # AI (Required)
 ANTHROPIC_API_KEY=sk-ant-api03-...
+CLAUDE_MODEL=claude-opus-5-5   # optional; one setting for every Claude call
 
 # Census Data (Required)
 CENSUS_API_KEY=your-census-key

@@ -3,8 +3,14 @@
  * Uses @anthropic-ai/sdk with Zod schema validation for type-safe responses
  */
 import Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import {
+  CLAUDE_MODEL,
+  ClaudeStopError,
+  assertUsableStop,
+  refusalFallbackParams,
+} from "../services/claudeClient";
 import { z } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { QueryResponseSchema, QueryResponse } from "./schemas";
 import { regionAnalyzerConfig, RegionAnalysisResultSchema } from "./agents";
 import { getMcpConfig, CENSUS_TOOLS } from "./mcpConfig";
@@ -40,71 +46,42 @@ export async function queryWithSchema<T extends z.ZodType>(
   schema: T,
   options: AgentQueryOptions = {}
 ): Promise<AgentQueryResult<z.infer<T>>> {
-  const model = options.model || "claude-sonnet-4-20250514";
-  const maxTokens = options.maxTokens || 4096;
+  return parseWithSchema(
+    prompt,
+    schema,
+    options.systemPrompt ?? "You are a helpful census data analyst.",
+    options
+  );
+}
 
-  // Convert Zod schema to JSON Schema for prompt context
-  // Type assertion needed: zod-to-json-schema typed for zod v3, we use v4
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const jsonSchema = zodToJsonSchema(schema as any, {
-    name: "response",
-    $refStrategy: "none",
-  });
-
-  // Build system prompt with schema instruction
-  const schemaInstruction = `You are a helpful census data analyst. Always respond with valid JSON matching this schema:
-${JSON.stringify(jsonSchema, null, 2)}
-
-Respond ONLY with valid JSON. No markdown code blocks, no explanations outside the JSON.`;
-
-  const systemPrompt = options.systemPrompt
-    ? `${options.systemPrompt}\n\n${schemaInstruction}`
-    : schemaInstruction;
-
+/**
+ * One structured-output call. The API constrains the reply to the schema,
+ * so there is no JSON scraping or retry-on-parse-failure.
+ */
+async function parseWithSchema<T extends z.ZodType>(
+  prompt: string,
+  schema: T,
+  system: string,
+  options: AgentQueryOptions
+): Promise<AgentQueryResult<z.infer<T>>> {
   try {
-    const response = await anthropic.messages.create({
-      model,
-      max_tokens: maxTokens,
-      system: systemPrompt,
-      messages: [
-        {
-          role: "user",
-          content: prompt,
-        },
-      ],
+    const response = await anthropic.beta.messages.parse({
+      model: options.model || CLAUDE_MODEL,
+      max_tokens: options.maxTokens || 16000,
+      ...refusalFallbackParams(options.model || CLAUDE_MODEL),
+      output_config: { format: betaZodOutputFormat(schema) },
+      system,
+      messages: [{ role: "user", content: prompt }],
     });
 
-    // Extract text content from response
-    const textContent = response.content.find((block) => block.type === "text");
-    if (!textContent || textContent.type !== "text") {
-      return {
-        success: false,
-        error: "No text content in response",
-      };
-    }
-
-    // Parse and validate against schema
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textContent.text);
-    } catch {
-      return {
-        success: false,
-        error: `Failed to parse JSON response: ${textContent.text.substring(0, 100)}...`,
-      };
-    }
-
-    const validated = schema.safeParse(parsed);
-    if (!validated.success) {
-      return {
-        success: false,
-        error: `Schema validation failed: ${validated.error.message}`,
-      };
+    assertUsableStop(response);
+    if (response.parsed_output == null) {
+      return { success: false, error: "No structured output in response" };
     }
 
     return {
       success: true,
-      data: validated.data,
+      data: response.parsed_output as z.infer<T>,
       usage: {
         inputTokens: response.usage.input_tokens,
         outputTokens: response.usage.output_tokens,
@@ -113,7 +90,10 @@ Respond ONLY with valid JSON. No markdown code blocks, no explanations outside t
   } catch (error) {
     return {
       success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
+      error:
+        error instanceof ClaudeStopError || error instanceof Error
+          ? error.message
+          : "Unknown error",
     };
   }
 }
@@ -155,6 +135,10 @@ export function isComparisonQuery(prompt: string): boolean {
 }
 
 /**
+ * @deprecated Not grounded: the model gets no data access here, so any
+ * numbers it returns are recalled, not queried. The query route uses
+ * AgentSdkService (MCP tools) for comparisons instead.
+ *
  * Compare multiple regions
  * Example: "Compare Tampa Bay vs Phoenix for Medicare eligible population"
  */
@@ -162,100 +146,20 @@ export async function queryComparison(
   prompt: string,
   options: AgentQueryOptions = {}
 ): Promise<AgentQueryResult<ComparisonResponse>> {
-  const model = options.model || "claude-sonnet-4-20250514";
-  const maxTokens = options.maxTokens || 8192;
-
-  // Convert schema to JSON Schema using zodToJsonSchema (NOT z.toJSONSchema which doesn't exist)
-  // Type assertion needed: zod-to-json-schema typed for zod v3, we use v4
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const jsonSchema = zodToJsonSchema(ComparisonResponseSchema as any, {
-    name: "comparison_response",
-    $refStrategy: "none",
-  });
-
   const systemPrompt = `You are a census data analyst for CensusChat specializing in regional comparisons.
+Fill the comparison schema. Put the notable differences in "differences" and a short narrative in "explanation".`;
 
-When comparing regions, analyze demographic data and respond with JSON in this exact format:
-{
-  "success": true/false,
-  "comparison": {
-    "regions": [
-      {
-        "region_name": "Region Name",
-        "total_population": number,
-        "seniors_65_plus": number (optional),
-        "median_income": number (optional),
-        "key_metrics": { additional metrics }
-      }
-    ],
-    "summary": "Brief comparison summary",
-    "differences": ["Notable difference 1", "Notable difference 2"]
-  },
-  "explanation": "Detailed explanation of comparison"
-}
-
-Schema for validation:
-${JSON.stringify(jsonSchema, null, 2)}
-
-Respond ONLY with valid JSON. No markdown code blocks.`;
-
-  try {
-    const response = await anthropic.messages.create({
-      model,
-      max_tokens: maxTokens,
-      system: systemPrompt,
-      messages: [
-        {
-          role: "user",
-          content: `Compare the following regions: ${prompt}`,
-        },
-      ],
-    });
-
-    const textContent = response.content.find((block) => block.type === "text");
-    if (!textContent || textContent.type !== "text") {
-      return {
-        success: false,
-        error: "No text content in comparison response",
-      };
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(textContent.text);
-    } catch {
-      return {
-        success: false,
-        error: `Failed to parse comparison JSON: ${textContent.text.substring(0, 100)}...`,
-      };
-    }
-
-    const validated = ComparisonResponseSchema.safeParse(parsed);
-    if (!validated.success) {
-      return {
-        success: false,
-        error: `Comparison schema validation failed: ${validated.error.message}`,
-      };
-    }
-
-    return {
-      success: true,
-      data: validated.data,
-      usage: {
-        inputTokens: response.usage.input_tokens,
-        outputTokens: response.usage.output_tokens,
-      },
-    };
-  } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown comparison error",
-    };
-  }
+  return parseWithSchema(
+    `Compare the following regions: ${prompt}`,
+    ComparisonResponseSchema,
+    systemPrompt,
+    { ...options, maxTokens: options.maxTokens || 16000 }
+  );
 }
 
 /**
- * Convenience function for census queries with default schema
+ * @deprecated Not grounded: asks the model for rows without data access.
+ * Use the standard query flow (anthropicService + MCP execute_query).
  */
 export async function queryCensus(
   prompt: string,
@@ -283,6 +187,9 @@ When answering queries about census data, respond with JSON in this exact format
 }
 
 /**
+ * @deprecated Built on queryCensus/queryComparison, which are not grounded.
+ * Kept for API compatibility; the query route no longer calls it.
+ *
  * AgentService class for stateful usage with session management
  * Sessions enable follow-up queries like "Now filter to income > $75K" that reference prior context
  */
@@ -293,7 +200,7 @@ export class AgentService {
   private sessionManager = getSessionManager();
 
   constructor(options?: { model?: string; systemPrompt?: string; userId?: string }) {
-    this.model = options?.model || "claude-sonnet-4-20250514";
+    this.model = options?.model || CLAUDE_MODEL;
     this.systemPrompt = options?.systemPrompt;
     this.userId = options?.userId || `anonymous-${Date.now()}`;
   }

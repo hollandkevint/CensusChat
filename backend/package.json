@@ -1,6 +1,6 @@
 {
   "name": "censuschat-backend",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "CensusChat backend API - Natural language interface for US Census data",
   "main": "dist/index.js",
   "bin": {
@@ -46,7 +46,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.2.30",
-    "@anthropic-ai/sdk": "^0.64.0",
+    "@anthropic-ai/sdk": "^1.18.0",
     "@duckdb/node-api": "^1.4.3-r.3",
     "@modelcontextprotocol/ext-apps": "^1.0.1",
     "@modelcontextprotocol/sdk": "^1.25.3",

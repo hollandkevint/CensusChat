@@ -228,8 +228,7 @@ describe('Census API Integration Tests', () => {
   });
 
   describe('Query Processing with Fallback', () => {
-    it('should return mock healthcare data when the MCP/DuckDB path fails', async () => {
-      // Force the MCP execution to fail so the route's mock-data fallback runs.
+    it('should reject invalid SQL with a 400 and never substitute sample data', async () => {
       mockExecuteQuery.mockResolvedValue({
         success: false,
         error: 'Table not allowed',
@@ -242,19 +241,27 @@ describe('Census API Integration Tests', () => {
           query: 'Show me Medicare eligible seniors in Florida with income over $50k'
         });
 
-      expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
-      expect(response.body.data).toBeDefined();
-      expect(Array.isArray(response.body.data)).toBe(true);
-      expect(response.body.metadata).toBeDefined();
-      expect(response.body.metadata.dataSource).toContain('Mock Healthcare Demographics');
-      expect(response.body.metadata.usedDuckDB).toBe(false);
+      expect(response.status).toBe(400);
+      expect(response.body.success).toBe(false);
+      expect(response.body.error).toBe('VALIDATION_ERROR');
+      expect(response.body.data).toBeUndefined();
+    });
+
+    it('should return 503 DATA_UNAVAILABLE when the database fails, with no sample data', async () => {
+      mockExecuteQuery.mockRejectedValue(new Error('DuckDB connection refused'));
+
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Show me Medicare eligible seniors in Florida' });
+
+      expect(response.status).toBe(503);
+      expect(response.body.success).toBe(false);
+      expect(response.body.error).toBe('DATA_UNAVAILABLE');
+      expect(response.body.data).toBeUndefined();
     });
 
     it('should provide error details and suggestions when analysis fails', async () => {
-      // The current route surfaces analysis failures as a 500 with recovery
-      // suggestions (the legacy VALIDATION_ERROR/400 path is unreachable because
-      // MCP validation failures are absorbed by the mock-data fallback above).
+      // Analysis failures surface as a 500 with recovery suggestions.
       mockAnthropicService.analyzeQuery.mockRejectedValue(
         new Error('Unable to parse query')
       );
@@ -290,8 +297,9 @@ describe('Census API Integration Tests', () => {
       expect(response.body.metadata).toHaveProperty('queryTime');
       expect(response.body.metadata).toHaveProperty('totalRecords');
       expect(response.body.metadata).toHaveProperty('dataSource');
-      expect(response.body.metadata).toHaveProperty('confidenceLevel');
-      expect(response.body.metadata).toHaveProperty('marginOfError');
+      // No placeholder statistics: these are absent unless real data backs them
+      expect(response.body.metadata).not.toHaveProperty('confidenceLevel');
+      expect(response.body.metadata).not.toHaveProperty('marginOfError');
     });
   });
 

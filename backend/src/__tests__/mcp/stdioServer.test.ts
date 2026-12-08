@@ -93,6 +93,30 @@ describe('MCP stdio transport', () => {
     );
   });
 
+  it('marks every tool read-only so clients can trust it without a confirm prompt', async () => {
+    const { tools } = await client.listTools();
+
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) {
+      expect({ name: tool.name, readOnly: tool.annotations?.readOnlyHint }).toEqual({
+        name: tool.name,
+        readOnly: true,
+      });
+      expect(tool.annotations?.destructiveHint).toBe(false);
+    }
+  });
+
+  it('tells the caller how to fix rejected SQL', async () => {
+    const result = await client.callTool({
+      name: 'execute_query',
+      arguments: { query: 'DELETE FROM county_data' },
+    });
+
+    const payload = JSON.parse(textOf(result));
+    expect(result.isError).toBe(true);
+    expect(payload.how_to_fix).toMatch(/get_information_schema/);
+  });
+
   it('returns real rows for a SELECT through execute_query', async () => {
     const result = await client.callTool({
       name: 'execute_query',
