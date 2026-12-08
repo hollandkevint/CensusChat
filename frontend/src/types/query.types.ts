@@ -24,6 +24,12 @@ export interface QueryResponse {
     marginOfError?: number;
     analysis?: QueryAnalysis;
     dataFreshness?: DataFreshness;
+    /** True when the AI-generated SQL could not run as-is and was patched or replaced with a generic query. */
+    usedFallbackQuery?: boolean;
+    /** Plain-language explanation of what was corrected, shown to the user when usedFallbackQuery is true. */
+    fallbackReason?: string;
+    /** The SQL that actually ran, which may differ from analysis.sqlQuery when usedFallbackQuery is true. */
+    executedSqlQuery?: string;
   };
   error?: string;
   suggestions?: string[];
@@ -80,5 +86,8 @@ export interface ChatMessage {
     dataSource?: string;
     analysis?: QueryAnalysis;
     dataFreshness?: DataFreshness;
+    usedFallbackQuery?: boolean;
+    fallbackReason?: string;
+    executedSqlQuery?: string;
   };
 }

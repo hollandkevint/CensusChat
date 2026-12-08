@@ -340,6 +340,20 @@ export default function ChatInterface({ onQuery }: ChatInterfaceProps) {
                 </div>
               )}
 
+              {/* Disclose when the generated query had to be corrected before running */}
+              {message.metadata?.usedFallbackQuery && !message.isLoading && (
+                <div className="mt-3 p-2 bg-orange-50 dark:bg-orange-900/30 rounded border border-orange-200 dark:border-orange-700">
+                  <p className="text-sm font-medium text-orange-800 dark:text-orange-200">
+                    ⚠️ This answer used a corrected query, not the one your question implied.
+                  </p>
+                  {message.metadata.fallbackReason && (
+                    <p className="text-sm text-orange-700 dark:text-orange-300 mt-1">
+                      {message.metadata.fallbackReason}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Show metadata for successful queries */}
               {message.metadata && !message.isLoading && (
                 <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">
