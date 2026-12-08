@@ -189,7 +189,7 @@ describe('POST /api/v1/queries', () => {
     expect(response.body.message).toContain('took too long');
   }, 10000);
 
-  it('should fall back to mock healthcare data when MCP execution fails', async () => {
+  it('should return 400 VALIDATION_ERROR, not sample data, when MCP rejects the SQL', async () => {
     mockAnthropicService.analyzeQuery.mockResolvedValue(buildAnalysis());
     mockExecuteQuery.mockResolvedValue({
       success: false,
@@ -201,13 +201,23 @@ describe('POST /api/v1/queries', () => {
       .post('/api/v1/queries')
       .send({ query: 'Show me population data' });
 
-    // Current route contract: MCP failures are absorbed by the mock-data
-    // fallback, so the request still succeeds with usedDuckDB = false.
-    expect(response.status).toBe(200);
-    expect(response.body.success).toBe(true);
-    expect(response.body.metadata.usedDuckDB).toBe(false);
-    expect(response.body.metadata.dataSource).toContain('Mock Healthcare Demographics');
-    expect(response.body.data.length).toBeGreaterThan(0);
+    expect(response.status).toBe(400);
+    expect(response.body.success).toBe(false);
+    expect(response.body.error).toBe('VALIDATION_ERROR');
+    expect(response.body.data).toBeUndefined();
+  });
+
+  it('should return 503 DATA_UNAVAILABLE when execution throws', async () => {
+    mockAnthropicService.analyzeQuery.mockResolvedValue(buildAnalysis());
+    mockExecuteQuery.mockRejectedValue(new Error('DuckDB file locked'));
+
+    const response = await request(app)
+      .post('/api/v1/queries')
+      .send({ query: 'Show me population data' });
+
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe('DATA_UNAVAILABLE');
+    expect(response.body.data).toBeUndefined();
   });
 
   it('should return 400 with suggestions when query analysis fails validation', async () => {

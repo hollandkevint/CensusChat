@@ -19,8 +19,9 @@ export interface QueryResponse {
     queryTime: number;
     totalRecords: number;
     dataSource: string;
-    confidenceLevel: number;
-    marginOfError: number;
+    /** Only set when a real statistic backs it; never a placeholder. */
+    confidenceLevel?: number;
+    marginOfError?: number;
     analysis?: QueryAnalysis;
     dataFreshness?: DataFreshness;
   };

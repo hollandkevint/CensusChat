@@ -8,10 +8,18 @@ import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
 import { getHealthcareAnalyticsModule } from '../modules/healthcare_analytics';
 import { getAuditLogger } from '../utils/auditLogger';
-import { AgentService, isComparisonQuery } from '../agent/agentService';
+import { isComparisonQuery } from '../agent/agentService';
 import { AgentSdkService } from '../agent/agentSdkService';
 
 const router = Router();
+
+/** Raised when the census database cannot answer. Maps to HTTP 503. */
+class DataUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`Census data unavailable: ${reason}`);
+    this.name = 'DataUnavailableError';
+  }
+}
 
 // Feature flag for Agent SDK usage (gradual rollout)
 const USE_AGENT_SDK = process.env.USE_AGENT_SDK === 'true';
@@ -132,7 +140,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         if (USE_AGENT_SDK) {
           console.log('🤖 Using Agent SDK for query processing...');
 
-          // Use AgentSdkService for parallel comparison, AgentService for standard queries
+          // Comparisons go to the Agent SDK, which reads data only through MCP tools
           const isComparison = isComparisonQuery(preprocessedQuery);
 
           if (isComparison) {
@@ -151,63 +159,18 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
                   queryTime,
                   totalRecords: agentResult.data.comparison.regions.length,
                   dataSource: 'Agent SDK with parallel MCP',
-                  confidenceLevel: 0.95,
                   usedAgentSDK: true,
                   parallelExecution: true,
                   analysis: { explanation: agentResult.data.explanation },
                 },
               };
             }
-            // Fall through to AgentService if AgentSdkService fails
-            console.warn('AgentSdkService comparison failed, falling back to AgentService');
+            console.warn('AgentSdkService comparison failed, using the standard flow:', agentResult.error);
           }
 
-          // Standard query or fallback - use AgentService
-          const agentService = new AgentService();
-          const agentResult = await agentService.query(preprocessedQuery);
-
-          if (agentResult.success && agentResult.data) {
-            const queryTime = (Date.now() - startTime) / 1000;
-
-            // Handle comparison responses
-            if ('comparison' in agentResult.data) {
-              return {
-                success: true,
-                message: `Comparison complete for ${agentResult.data.comparison.regions.length} regions`,
-                data: agentResult.data.comparison.regions,
-                comparison: agentResult.data.comparison,
-                metadata: {
-                  queryTime,
-                  totalRecords: agentResult.data.comparison.regions.length,
-                  dataSource: 'Agent SDK with MCP',
-                  confidenceLevel: 0.95,
-                  usedAgentSDK: true,
-                  analysis: { explanation: agentResult.data.explanation },
-                },
-              };
-            }
-
-            // Handle standard query responses
-            return {
-              success: true,
-              message: `Found ${agentResult.data.metadata.rowCount} records`,
-              data: agentResult.data.data,
-              metadata: {
-                queryTime,
-                totalRecords: agentResult.data.metadata.rowCount,
-                dataSource: 'Agent SDK with MCP',
-                confidenceLevel: 0.95,
-                usedAgentSDK: true,
-                analysis: {
-                  explanation: agentResult.data.explanation,
-                  suggestedRefinements: agentResult.data.suggestedRefinements,
-                },
-              },
-            };
-          } else {
-            console.warn('Agent SDK query failed, falling back to standard flow:', agentResult.error);
-            // Fall through to standard processing below
-          }
+          // Non-comparison queries use the standard flow below. The older
+          // AgentService asked the model for rows without giving it data
+          // access, so it could return invented numbers; it is not routed.
         }
 
         // Step 1: Use MCP service to analyze and validate the query
@@ -317,7 +280,12 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
                 mcpResult.validationErrors || [{ message: mcpResult.error }]
               );
 
-              console.error('❌ MCP validation failed:', mcpResult.validationErrors || mcpResult.error);
+              // Rejected SQL is the caller's problem (400). Anything else, such as
+              // a database or transport error, means the data is unavailable (503).
+              if (!mcpResult.validationErrors?.length) {
+                throw new DataUnavailableError(mcpResult.error || 'Unknown error');
+              }
+              console.error('❌ MCP validation failed:', mcpResult.validationErrors);
               throw new Error(`MCP validation failed: ${mcpResult.error || 'Unknown error'}`);
             }
 
@@ -350,64 +318,13 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             console.log(`   Sanitized SQL: ${mcpResult.result.metadata.sanitizedSQL?.substring(0, 100)}...`);
 
           } catch (duckDbError) {
-            console.log('📊 Using mock healthcare data as fallback');
-
-            // Fall back to comprehensive mock healthcare data
-            data = [
-              {
-                county: 'Miami-Dade',
-                state: 'Florida',
-                seniors: 486234,
-                income_over_50k: 278445,
-                ma_eligible: 264123,
-                total_population: 2716940,
-                median_income: 52800,
-                poverty_rate: 15.8
-              },
-              {
-                county: 'Broward',
-                state: 'Florida',
-                seniors: 312567,
-                income_over_50k: 189234,
-                ma_eligible: 176890,
-                total_population: 1944375,
-                median_income: 59734,
-                poverty_rate: 12.4
-              },
-              {
-                county: 'Palm Beach',
-                state: 'Florida',
-                seniors: 278901,
-                income_over_50k: 198567,
-                ma_eligible: 187234,
-                total_population: 1496770,
-                median_income: 64863,
-                poverty_rate: 11.2
-              },
-              {
-                county: 'Los Angeles',
-                state: 'California',
-                seniors: 1234567,
-                income_over_50k: 698234,
-                ma_eligible: 534123,
-                total_population: 10014009,
-                median_income: 70032,
-                poverty_rate: 17.1
-              },
-              {
-                county: 'Harris',
-                state: 'Texas',
-                seniors: 567890,
-                income_over_50k: 356789,
-                ma_eligible: 298456,
-                total_population: 4731145,
-                median_income: 61708,
-                poverty_rate: 14.7
-              }
-            ];
-            totalRecords = data.length;
-            dataSource = 'Mock Healthcare Demographics (Foundation data simulation)';
-            usedDuckDB = false;
+            // Never substitute sample rows for real data. A failed lookup is
+            // reported as unavailable so nobody acts on invented numbers.
+            const reason = duckDbError instanceof Error ? duckDbError.message : String(duckDbError);
+            if (duckDbError instanceof DataUnavailableError || reason.startsWith('MCP validation failed')) {
+              throw duckDbError;
+            }
+            throw new DataUnavailableError(reason);
           }
         }
 
@@ -421,14 +338,13 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             queryTime,
             totalRecords,
             dataSource,
-            confidenceLevel: 0.95,
-            marginOfError: 2.3,
             usedDuckDB,
             usedMCPAnalytics,
             analysis
           }
         };
       } catch (error) {
+        if (error instanceof DataUnavailableError) throw error;
         throw new Error(`Query processing failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
     };
@@ -453,6 +369,16 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         message: 'Query processing took too long. Please try a simpler query or try again.',
         error: 'TIMEOUT',
         queryTime
+      });
+    }
+
+    if (error instanceof DataUnavailableError) {
+      return res.status(503).json({
+        success: false,
+        message: 'The census database could not answer this query right now. No sample data was substituted.',
+        error: 'DATA_UNAVAILABLE',
+        queryTime,
+        fallbackUsed: false
       });
     }
 

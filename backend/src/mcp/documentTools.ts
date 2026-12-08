@@ -38,7 +38,7 @@ export function registerDocumentTools(server: McpServer): void {
   // Excel generation tool
   server.tool(
     "generate_excel_report",
-    "Generate an Excel spreadsheet from query results. Returns base64-encoded file content.",
+    "Turn rows from execute_query into an Excel workbook. Returns the file as base64. Pass the rows unchanged; use columns to pick and order fields.",
     {
       data: z
         .array(z.record(z.string(), z.unknown()))
@@ -54,6 +54,8 @@ export function registerDocumentTools(server: McpServer): void {
         .optional()
         .describe("Optional list of columns to include (default: all)"),
     },
+    // Pure transform: builds a file from the rows passed in, touches no data.
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async (args) => {
       try {
         const input = DocumentDataSchema.parse(args);
@@ -95,7 +97,7 @@ export function registerDocumentTools(server: McpServer): void {
   // CSV generation tool (simpler alternative)
   server.tool(
     "generate_csv_report",
-    "Generate a CSV file from query results. Returns the CSV content as text.",
+    "Turn rows from execute_query into CSV text. Lightest export; use when the user wants raw data.",
     {
       data: z
         .array(z.record(z.string(), z.unknown()))
@@ -106,6 +108,8 @@ export function registerDocumentTools(server: McpServer): void {
         .optional()
         .describe("Optional list of columns to include (default: all)"),
     },
+    // Pure transform: builds a file from the rows passed in, touches no data.
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async (args) => {
       try {
         const input = DocumentDataSchema.parse(args);
@@ -145,7 +149,7 @@ export function registerDocumentTools(server: McpServer): void {
   // PDF generation tool
   server.tool(
     "generate_pdf_report",
-    "Generate a PDF report from query results. Returns base64-encoded file content.",
+    "Turn rows from execute_query into a PDF report with a title. Returns the file as base64. Best for short tables a person will read.",
     {
       data: z
         .array(z.record(z.string(), z.unknown()))
@@ -157,6 +161,8 @@ export function registerDocumentTools(server: McpServer): void {
         .optional()
         .describe("Optional list of columns to include (default: all)"),
     },
+    // Pure transform: builds a file from the rows passed in, touches no data.
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async (args) => {
       try {
         const input = DocumentDataSchema.parse(args);

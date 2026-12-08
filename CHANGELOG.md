@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+Brings CensusChat in line with Anthropic's published engineering guidance on tools, structured output, evals, and agent containment.
+
+### Changed
+- Upgraded `@anthropic-ai/sdk` from 0.64 to 1.18 (API version `2026-10-21`).
+- All Claude calls use one model setting, `CLAUDE_MODEL`, defaulting to `claude-opus-5-5`. Replaces three hardcoded Sonnet 4 / 4.5 IDs.
+- Query analysis, follow-ups, the eval judge, and the agent helpers use structured outputs (`output_config.format` with Zod) instead of asking for JSON and scraping it with regex.
+- Removed `temperature` from every request. The current API rejects it.
+- The SQL system prompt is a stable, cached prefix (`cache_control`), with no per-request values in it.
+- User text enters prompts inside `<user_query>` tags and is treated as data, not instructions.
+- MCP tool descriptions now say when to use each tool, its limits, and an example. Every tool carries read-only annotations.
+- The eval judge has its own rubric, writes its reasoning before the score, and leaves a case unscored when it cannot run, instead of scoring it 0.5.
+
+### Fixed
+- **The query route no longer returns invented data.** When the database fails, the API returns `503 DATA_UNAVAILABLE`. Before, it returned five hardcoded counties labeled as a successful result.
+- Rejected SQL now returns `400 VALIDATION_ERROR`. Before, the mock-data fallback swallowed it.
+- With `USE_AGENT_SDK=true`, standard queries no longer go to `AgentService`, which asked the model for rows without giving it data access. Comparisons still use the Agent SDK, which reads data only through MCP tools.
+- Responses and exports no longer carry placeholder statistics (`confidenceLevel: 0.95`, `marginOfError: 2.3`). The fields are optional and only appear when real data backs them.
+
+### Security
+- The Agent SDK runs with no built-in file, shell, or web tools (`tools: []`) and `permissionMode: "dontAsk"`, so it can only call the allowlisted CensusChat MCP tools. Before, it ran with `acceptEdits`.
+- Claude refusals and truncated outputs raise errors instead of returning partial results. Supported models use the server-side refusal fallback.
+- MCP validation errors include a `how_to_fix` hint with a valid example query.
+
+## Earlier unversioned changes (October 2025)
+
 ### Added
 - True Model Context Protocol (MCP) implementation with SQL validation layer
 - SQL security policies with table/column allowlists and row limits

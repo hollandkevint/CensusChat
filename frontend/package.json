@@ -1,6 +1,6 @@
 {
   "name": "censuschat-frontend",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "CensusChat frontend - Natural language interface for US Census data",
   "scripts": {

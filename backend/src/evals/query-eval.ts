@@ -284,36 +284,21 @@ class QueryEvaluator {
   }
 
   /**
-   * Use LLM as judge to evaluate response quality
+   * LLM-as-judge with its own rubric (anthropicService.judgeResponse).
+   * Returns undefined when the judge cannot run, so the case reads as
+   * unscored rather than receiving an invented middle score.
    */
   private async llmJudgeEvaluation(
     query: string,
-    response: any,
+    response: any[],
     expectedDescription: string
-  ): Promise<number> {
-    const prompt = `Evaluate the quality of this census data query response on a scale of 0-10.
-
-Original Query: "${query}"
-Expected: ${expectedDescription}
-
-Response Data Sample: ${JSON.stringify(response.slice(0, 3), null, 2)}
-Row Count: ${response.length}
-
-Consider:
-1. Does the data match what was requested?
-2. Is the data complete and accurate?
-3. Are the results reasonable for the query?
-
-Respond with just a number 0-10.`;
-
-    try {
-      const analysis = await anthropicService.analyzeQuery(prompt);
-      const scoreMatch = analysis.explanation?.match(/(\d+(?:\.\d+)?)/);
-      return scoreMatch ? parseFloat(scoreMatch[1]) / 10 : 0.5;
-    } catch (error) {
-      console.error('LLM judge evaluation failed:', error);
-      return 0.5; // Default score if LLM fails
+  ): Promise<number | undefined> {
+    const judged = await anthropicService.judgeResponse(query, response, expectedDescription);
+    if (!judged) {
+      console.warn('LLM judge unavailable; case left unscored');
+      return undefined;
     }
+    return Math.max(0, Math.min(10, judged.score)) / 10;
   }
 
   /**
