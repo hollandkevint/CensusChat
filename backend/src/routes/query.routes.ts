@@ -12,6 +12,7 @@ import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
 import { getHealthcareAnalyticsModule } from '../modules/healthcare_analytics';
 import { getAuditLogger } from '../utils/auditLogger';
+import { censusChatSecurityPolicy } from '../validation/sqlSecurityPolicies';
 import { isComparisonQuery } from '../agent/agentService';
 import { AgentSdkService } from '../agent/agentSdkService';
 
@@ -37,7 +38,7 @@ class CannotAnswerError extends Error {
   }
 }
 
-const ROW_CAP = 1000;
+const ROW_CAP = censusChatSecurityPolicy.maxRowLimit;
 /** Repair attempts after the validator rejects the model's SQL. */
 const MAX_REPAIRS = 1;
 

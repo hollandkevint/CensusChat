@@ -2,13 +2,10 @@
  * Summarize query traces: outcome mix, p50/p95 latency, and cost per answer.
  * Usage: npm run trace:report [-- path/to/query-trace.jsonl]
  */
-import path from 'path';
 import { existsSync } from 'fs';
-import { readQueryTraces, summarizeTraces } from '../utils/queryTrace';
+import { defaultTracePath, readQueryTraces, summarizeTraces } from '../utils/queryTrace';
 
-const file =
-  process.argv[2] ||
-  path.join(process.env.QUERY_TRACE_DIR || path.join(process.cwd(), 'logs'), 'query-trace.jsonl');
+const file = process.argv[2] || defaultTracePath();
 
 if (!existsSync(file)) {
   console.error(`No trace file at ${file}. Run some queries first.`);

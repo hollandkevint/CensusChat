@@ -13,19 +13,15 @@ import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { anthropicService } from '../services/anthropicService';
-import { gradeRun, GateVerdict, PASS_BAR } from './acceptance';
+import { gradeRun, GatedCase, GateVerdict, PASS_BAR } from './acceptance';
 
-interface EvalTestCase {
-  id: string;
+interface EvalTestCase extends GatedCase {
   category: 'accuracy' | 'geography' | 'filters' | 'aggregation' | 'edge_case';
   query: string;
   expectedSql?: string;
   expectedRowCount?: number | { min: number; max: number };
   expectedDataContains?: Array<{ field: string; value: any }>;
   description: string;
-  priority: 'critical' | 'high' | 'medium' | 'low';
-  /** The right answer is a refusal (422 CANNOT_ANSWER_AS_ASKED). */
-  expectRefusal?: boolean;
   /** 'heldout' cases are never used for tuning; run them with --split=heldout. */
   split: 'dev' | 'heldout';
 }

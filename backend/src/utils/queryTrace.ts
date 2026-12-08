@@ -7,7 +7,7 @@
  * Set QUERY_TRACE=off to disable. Under NODE_ENV=test nothing is written
  * unless QUERY_TRACE_DIR is set.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'fs';
 import path from 'path';
 
 export interface ModelUsage {
@@ -83,11 +83,14 @@ export function outcomeForStatus(status: number): TraceOutcome {
   }
 }
 
+export function defaultTracePath(): string {
+  return path.join(process.env.QUERY_TRACE_DIR || path.join(process.cwd(), 'logs'), 'query-trace.jsonl');
+}
+
 function traceFile(): string | null {
   if (process.env.QUERY_TRACE === 'off') return null;
-  const dir = process.env.QUERY_TRACE_DIR;
-  if (!dir && process.env.NODE_ENV === 'test') return null;
-  return path.join(dir || path.join(process.cwd(), 'logs'), 'query-trace.jsonl');
+  if (!process.env.QUERY_TRACE_DIR && process.env.NODE_ENV === 'test') return null;
+  return defaultTracePath();
 }
 
 /** Append one trace. A write failure is logged, never thrown into the request. */
@@ -95,7 +98,7 @@ export function recordQueryTrace(trace: QueryTrace): void {
   const file = traceFile();
   if (!file) return;
   try {
-    if (!existsSync(path.dirname(file))) mkdirSync(path.dirname(file), { recursive: true });
+    mkdirSync(path.dirname(file), { recursive: true });
     appendFileSync(file, JSON.stringify(trace) + '\n', 'utf8');
   } catch (error) {
     console.error('❌ Failed to write query trace:', error);

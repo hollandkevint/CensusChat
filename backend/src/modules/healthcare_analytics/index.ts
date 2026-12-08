@@ -164,12 +164,8 @@ export class HealthcareAnalyticsModule {
   }
 
   private async executeDirectQuery(pattern: QueryTranslationPattern): Promise<any[]> {
-    // This branch has no DuckDB connection of its own yet. It used to return
-    // hardcoded Miami-Dade/Broward/Palm Beach rows labeled as if they came
-    // from "CensusChat Demographics Database" for ANY query, regardless of
-    // the geography asked for — a silent fabrication. Never substitute
-    // sample rows for real data: throw so the caller (query.routes.ts) falls
-    // back to the real DuckDB query path instead of serving invented numbers.
+    // No data source of its own: throw so the route runs the real DuckDB path.
+    // Never return sample rows here (guarded by noSubstituteData.test.ts).
     console.log('📋 Direct demographics query has no data source yet, pattern:', pattern.sqlPattern.substring(0, 100));
     throw new Error('General demographics queries are not yet served by the healthcare analytics module');
   }

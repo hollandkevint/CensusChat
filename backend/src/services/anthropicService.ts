@@ -113,10 +113,11 @@ Query Selection Logic:
 class AnthropicService {
   async analyzeQuery(userQuery: string): Promise<CensusQueryResponse> {
     // Demo mode only: without a key there is no model to call.
-    if (!getClaudeClient()) {
+    const client = getClaudeClient();
+    if (!client) {
       return this.getFallbackResponse(userQuery);
     }
-    return this.runAnalysis(wrapUntrusted('user_query', userQuery));
+    return this.runAnalysis(client, wrapUntrusted('user_query', userQuery));
   }
 
   /**
@@ -125,18 +126,18 @@ class AnthropicService {
    * null when no model is configured.
    */
   async repairQuery(userQuery: string, failedSql: string, problems: string[]): Promise<CensusQueryResponse | null> {
-    if (!getClaudeClient()) return null;
+    const client = getClaudeClient();
+    if (!client) return null;
     const content = [
       wrapUntrusted('user_query', userQuery),
       wrapUntrusted('previous_sql', failedSql),
       wrapUntrusted('validator_errors', problems.join('\n')),
       'The previous SQL was rejected for the reasons above. Write a corrected query that answers the same question, following the rules. If the question cannot be answered from these tables, return an empty sqlQuery.',
     ].join('\n');
-    return this.runAnalysis(content);
+    return this.runAnalysis(client, content);
   }
 
-  private async runAnalysis(content: string): Promise<CensusQueryResponse> {
-    const client = getClaudeClient()!;
+  private async runAnalysis(client: NonNullable<ReturnType<typeof getClaudeClient>>, content: string): Promise<CensusQueryResponse> {
 
     const startedAt = Date.now();
     try {
