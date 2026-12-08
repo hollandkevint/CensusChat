@@ -76,6 +76,12 @@ jobs:
           REDIS_PORT: 6379
           JWT_SECRET: test-secret-key
       
+      - name: Acceptance gate (offline golden-set replay)
+        run: npm run eval:gate
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test-secret-key
+
       - name: Build
         run: npm run build
 

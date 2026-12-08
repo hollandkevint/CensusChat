@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Every successful answer carries `metadata.receipt`: the SQL that ran, the tables, the data vintage (null when unstamped), the row count, and caveats such as "65+ is not Medicare enrollment". The chat shows it under "How this was computed".
 - A tripwire test fails if hardcoded county rows or string-built SQL return to the serving path.
+- Acceptance gate (`backend/src/evals/acceptance.ts`): a weighted pass bar (critical 4x, high 2x, medium 1x, low 0.5x) plus a list of critical errors that fail a run on their own, never averaged away. `npm run eval:gate` replays the golden set offline through the real route and runs in CI. `npm run eval` grades live runs the same way.
+- Golden set: two refusal cases (weather, plan enrollment) and a held-out split that is never used for tuning (`npm run eval -- --split=heldout`).
 
 ## [0.3.0] - 2026-12-08
 

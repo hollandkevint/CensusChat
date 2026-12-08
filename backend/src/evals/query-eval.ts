@@ -13,6 +13,7 @@ import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { anthropicService } from '../services/anthropicService';
+import { gradeRun, GateVerdict, PASS_BAR } from './acceptance';
 
 interface EvalTestCase {
   id: string;
@@ -23,6 +24,10 @@ interface EvalTestCase {
   expectedDataContains?: Array<{ field: string; value: any }>;
   description: string;
   priority: 'critical' | 'high' | 'medium' | 'low';
+  /** The right answer is a refusal (422 CANNOT_ANSWER_AS_ASKED). */
+  expectRefusal?: boolean;
+  /** 'heldout' cases are never used for tuning; run them with --split=heldout. */
+  split: 'dev' | 'heldout';
 }
 
 interface EvalResult {
@@ -41,6 +46,7 @@ interface EvalResult {
   actualData?: any[];
   error?: string;
   llmJudgeScore?: number;
+  response?: { status: number; body: any };
 }
 
 interface EvalSummary {
@@ -51,6 +57,8 @@ interface EvalSummary {
   overallScore: number;
   categoryScores: Record<string, number>;
   averageResponseTime: number;
+  split: string;
+  gate: GateVerdict;
   results: EvalResult[];
 }
 
@@ -59,9 +67,9 @@ class QueryEvaluator {
   private goldenDataset: EvalTestCase[];
   private results: EvalResult[] = [];
 
-  constructor(baseUrl: string = 'http://localhost:3001/api/v1') {
+  constructor(baseUrl: string = 'http://localhost:3001/api/v1', private split: string = 'dev') {
     this.baseUrl = baseUrl;
-    this.goldenDataset = this.loadGoldenDataset();
+    this.goldenDataset = this.loadGoldenDataset().filter((t) => split === 'all' || t.split === split);
   }
 
   private loadGoldenDataset(): EvalTestCase[] {
@@ -86,13 +94,27 @@ class QueryEvaluator {
       const response = await axios.post(
         `${this.baseUrl}/queries`,
         { query: testCase.query },
-        { timeout: 35000 }
+        // Read every status: a 422 refusal is the right answer for some cases.
+        { timeout: 35000, validateStatus: () => true }
       );
 
       const endTime = Date.now();
       const responseTime = endTime - startTime;
 
       const { success, data, metadata, message } = response.data;
+      const gated = { status: response.status, body: response.data };
+
+      if (testCase.expectRefusal) {
+        const refused = response.status === 422 && response.data.error === 'CANNOT_ANSWER_AS_ASKED';
+        return {
+          testId: testCase.id,
+          passed: refused,
+          score: refused ? 1 : 0,
+          metrics: { sqlCorrect: refused, dataAccurate: refused, rowCountMatch: refused, responseTime, anthropicLatency: 0 },
+          error: refused ? undefined : 'Expected a refusal, got an answer',
+          response: gated,
+        };
+      }
 
       if (!success) {
         return {
@@ -106,13 +128,14 @@ class QueryEvaluator {
             responseTime,
             anthropicLatency: metadata?.queryTime || 0
           },
-          error: message
+          error: message,
+          response: gated
         };
       }
 
       // Check SQL correctness (if expected SQL provided)
       const sqlCorrect = testCase.expectedSql
-        ? this.compareSql(metadata?.analysis?.sqlQuery || '', testCase.expectedSql)
+        ? this.compareSql(metadata?.receipt?.executedSql || '', testCase.expectedSql)
         : true;
 
       // Check row count
@@ -139,9 +162,10 @@ class QueryEvaluator {
         passed,
         score,
         metrics,
-        actualSql: metadata?.analysis?.sqlQuery,
+        actualSql: metadata?.receipt?.executedSql,
         actualRowCount,
-        actualData: data.slice(0, 3) // Store first 3 rows for inspection
+        actualData: data.slice(0, 3), // Store first 3 rows for inspection
+        response: gated
       };
 
     } catch (error) {
@@ -357,8 +381,12 @@ class QueryEvaluator {
       categoryScores[category] = categoryResults.reduce((sum, r) => sum + r.score, 0) / categoryResults.length;
     }
 
+    const gate = gradeRun(this.goldenDataset, this.results);
+
     const summary: EvalSummary = {
       timestamp: new Date().toISOString(),
+      split: this.split,
+      gate,
       totalTests: this.results.length,
       passed,
       failed,
@@ -419,6 +447,10 @@ class QueryEvaluator {
       console.log(`  ${category}: ${(score * 100).toFixed(1)}%`);
     });
 
+    console.log(`\n🚦 Acceptance gate: ${summary.gate.verdict.toUpperCase()}`);
+    console.log(`   Weighted score ${(summary.gate.weightedScore * 100).toFixed(1)}% (bar ${(PASS_BAR * 100).toFixed(0)}%)`);
+    summary.gate.criticalErrors.forEach((e) => console.log(`   ⛔ [${e.testId}] ${e.errorId}: ${e.description}`));
+
     console.log('\n' + '='.repeat(60));
 
     // Print failures
@@ -437,14 +469,15 @@ class QueryEvaluator {
 
 // Run evaluation
 async function main() {
-  const evaluator = new QueryEvaluator();
+  const splitArg = process.argv.find((a) => a.startsWith('--split='));
+  const evaluator = new QueryEvaluator(undefined, splitArg ? splitArg.split('=')[1] : 'dev');
 
   try {
     const summary = await evaluator.runEvaluation();
 
-    // Exit with error code if tests failed
-    if (summary.overallScore < 0.7) {
-      console.error('\n❌ Evaluation failed: Score below 70% threshold');
+    // Critical errors fail the run outright; they are never averaged away.
+    if (summary.gate.verdict === 'no-go') {
+      console.error('\n❌ Acceptance gate: no-go');
       process.exit(1);
     }
 
