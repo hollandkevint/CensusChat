@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The query route no longer answers a different question than the one asked. It used to replace missing or rejected model SQL with a generic county lookup (built by string interpolation) and patch table names with regex. It now returns `422 CANNOT_ANSWER_AS_ASKED` with `how_to_fix` suggestions and runs nothing.
 - The healthcare analytics module no longer returns hardcoded Miami-Dade, Broward and Palm Beach rows for any query.
 - Removed the unused mock-data fallback strategy from `fallbackService`.
+- Medicare, health and facility questions no longer take a separate healthcare-analytics shortcut. That path answered with no receipt, ran even when the model produced no SQL, and assumed Florida when no place was named. Every answer now goes through the validated SQL path.
+- The one SQL repair is skipped when half the time budget is already used, so a slow request refuses instead of starting a second model call it cannot finish.
 
 ### Added
 - Every successful answer carries `metadata.receipt`: the SQL that ran, the tables, the data vintage (null when unstamped), the row count, and caveats such as "65+ is not Medicare enrollment". The chat shows it under "How this was computed".

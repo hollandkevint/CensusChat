@@ -90,147 +90,48 @@ describe('Query Routes - MCP Integration', () => {
     mockAnalyzeQuery.mockResolvedValue(analysisFor(['Florida']));
   });
 
-  describe('Healthcare Analytics Integration', () => {
-    it('should use MCP healthcare analytics for Medicare-related queries', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            county: 'Miami-Dade',
-            state: 'Florida',
-            population_65_plus: 486234,
-            medicare_eligible_rate: 17.89,
-          },
-        ],
-        metadata: {
-          recordCount: 1,
-          federatedSources: ['CensusChat Internal MCP'],
-          executionTime: 150,
-          confidenceLevel: 0.95,
-          queryPattern: 'medicare_eligibility',
-        },
-      });
+  describe('Healthcare questions', () => {
+    const mcpRows = {
+      success: true,
+      result: {
+        data: [{ county_name: 'Miami-Dade', state_name: 'Florida', population: 2716940 }],
+        metadata: { rowCount: 1, sanitizedSQL: 'SELECT county_name, state_name, population FROM county_data LIMIT 50' },
+      },
+    };
+
+    it('answers a Medicare question through the validated SQL path, with a receipt', async () => {
+      mockMcpExecuteQuery.mockResolvedValueOnce(mcpRows);
 
       const response = await request(app)
         .post('/api/v1/queries')
         .send({ query: 'Show me Medicare eligibility rates in Florida' })
         .expect(200);
 
-      expect(response.body.success).toBe(true);
-      expect(response.body.data).toHaveLength(1);
-      expect(response.body.data[0]).toHaveProperty('medicare_eligible_rate', 17.89);
-      expect(response.body.metadata.usedMCPAnalytics).toBe(true);
-      expect(response.body.metadata.usedDuckDB).toBe(false);
-      expect(response.body.metadata.dataSource).toBe('CensusChat Internal MCP');
-      expect(mockHealthcareExecuteQuery).toHaveBeenCalled();
-      // Non-healthcare DuckDB path must not run.
+      expect(response.body.metadata.usedDuckDB).toBe(true);
+      expect(response.body.metadata.dataSource).toContain('DuckDB Production (MCP Validated)');
+      expect(response.body.metadata.receipt.executedSql).toContain('county_data');
+      expect(response.body.metadata.queryTime).toBeGreaterThanOrEqual(0);
+      // The healthcare analytics module has no receipt and defaults to Florida; it must not answer.
+      expect(mockHealthcareExecuteQuery).not.toHaveBeenCalled();
+    });
+
+    it('refuses a Medicare question the model could not translate instead of answering another way', async () => {
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor([]), sqlQuery: '' });
+
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Show me Medicare eligibility rates' })
+        .expect(422);
+
+      expect(response.body.error).toBe('CANNOT_ANSWER_AS_ASKED');
+      expect(response.body.data).toBeUndefined();
+      expect(mockHealthcareExecuteQuery).not.toHaveBeenCalled();
       expect(mockMcpExecuteQuery).not.toHaveBeenCalled();
     });
 
-    it('should use MCP analytics for health-related queries', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            county: 'Broward',
-            state: 'Florida',
-            risk_category: 'Moderate Risk',
-          },
-        ],
-        metadata: {
-          recordCount: 1,
-          federatedSources: ['CensusChat Internal MCP'],
-          executionTime: 200,
-          confidenceLevel: 0.95,
-          queryPattern: 'population_health',
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'What are the health risk factors in Florida counties?' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.data[0]).toHaveProperty('risk_category', 'Moderate Risk');
-      expect(response.body.metadata.usedMCPAnalytics).toBe(true);
-      expect(mockHealthcareExecuteQuery).toHaveBeenCalled();
-    });
-
-    it('should use MCP analytics for facility-related queries', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            county: 'Palm Beach',
-            state: 'Florida',
-            adequacy_rating: 'Adequately Served',
-          },
-        ],
-        metadata: {
-          recordCount: 1,
-          federatedSources: ['CensusChat Internal MCP'],
-          executionTime: 180,
-          confidenceLevel: 0.95,
-          queryPattern: 'facility_adequacy',
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'How adequate is hospital facility access in Florida?' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.data[0]).toHaveProperty('adequacy_rating', 'Adequately Served');
-      expect(response.body.metadata.usedMCPAnalytics).toBe(true);
-      expect(mockHealthcareExecuteQuery).toHaveBeenCalled();
-    });
-
-    it('should fall back to DuckDB when MCP analytics fails', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: false,
-        data: [],
-        error: 'MCP service unavailable',
-      });
-
-      mockMcpExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        result: {
-          data: [
-            {
-              county_name: 'Miami-Dade',
-              state_name: 'Florida',
-              population: 2716940,
-            },
-          ],
-          metadata: { rowCount: 1, sanitizedSQL: 'SELECT ... FROM county_data' },
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Show me Medicare eligibility rates in Florida' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedMCPAnalytics).toBe(false);
-      expect(response.body.metadata.usedDuckDB).toBe(true);
-      expect(response.body.metadata.dataSource).toContain('DuckDB Production (MCP Validated)');
-    });
-
-    it('should return 503 with no sample data when both MCP analytics and DuckDB fail', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: false,
-        data: [],
-        error: 'MCP service unavailable',
-      });
-
+    it('should return 503 with no sample data when DuckDB fails', async () => {
       // Execution error without validation errors = data unavailable.
-      mockMcpExecuteQuery.mockResolvedValueOnce({
-        success: false,
-        error: 'Database unavailable',
-      });
+      mockMcpExecuteQuery.mockResolvedValueOnce({ success: false, error: 'Database unavailable' });
 
       const response = await request(app)
         .post('/api/v1/queries')
@@ -241,35 +142,6 @@ describe('Query Routes - MCP Integration', () => {
       expect(response.body.error).toBe('DATA_UNAVAILABLE');
       expect(response.body.data).toBeUndefined();
     });
-
-    it('should not use MCP analytics for non-healthcare queries', async () => {
-      mockAnalyzeQuery.mockResolvedValueOnce(analysisFor(['California'], 'California'));
-
-      mockMcpExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        result: {
-          data: [
-            {
-              county_name: 'Los Angeles',
-              state_name: 'California',
-              population: 10014009,
-            },
-          ],
-          metadata: { rowCount: 1, sanitizedSQL: 'SELECT ... FROM county_data' },
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Show me population data for California' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedMCPAnalytics).toBe(false);
-      expect(response.body.metadata.usedDuckDB).toBe(true);
-      // Healthcare analytics path must not run for a non-healthcare query.
-      expect(mockHealthcareExecuteQuery).not.toHaveBeenCalled();
-    });
   });
 
   describe('Error Handling with MCP', () => {
@@ -277,8 +149,8 @@ describe('Query Routes - MCP Integration', () => {
       const original = process.env.QUERY_TIMEOUT_MS;
       process.env.QUERY_TIMEOUT_MS = '50';
 
-      // Analytics hangs forever; the route's timeout budget must win the race.
-      mockHealthcareExecuteQuery.mockReturnValueOnce(new Promise(() => {}));
+      // The database hangs forever; the route's timeout budget must win the race.
+      mockMcpExecuteQuery.mockReturnValueOnce(new Promise(() => {}));
 
       try {
         const response = await request(app)
@@ -295,31 +167,6 @@ describe('Query Routes - MCP Integration', () => {
       }
     });
 
-    it('should handle MCP analytics errors within timeout', async () => {
-      mockHealthcareExecuteQuery.mockRejectedValueOnce(
-        new Error('MCP server connection failed')
-      );
-
-      mockMcpExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        result: {
-          data: [
-            { county_name: 'Miami-Dade', state_name: 'Florida', population: 2716940 },
-          ],
-          metadata: { rowCount: 1, sanitizedSQL: 'SELECT ... FROM county_data' },
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Show me Medicare eligibility rates in Florida' })
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      expect(response.body.metadata.usedMCPAnalytics).toBe(false);
-      expect(response.body.metadata.usedDuckDB).toBe(true);
-    });
-
     it('should handle validation errors from Anthropic service', async () => {
       mockAnalyzeQuery.mockRejectedValueOnce(
         new Error('MCP validation failed: Invalid query format')
@@ -334,55 +181,6 @@ describe('Query Routes - MCP Integration', () => {
       expect(response.body.error).toBe('VALIDATION_ERROR');
       expect(response.body.message).toContain('trouble understanding your query');
       expect(response.body.suggestions).toBeDefined();
-    });
-  });
-
-  describe('Performance and Monitoring', () => {
-    it('should track execution time for MCP analytics', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        data: [{ county: 'Miami-Dade', state: 'Florida' }],
-        metadata: {
-          recordCount: 1,
-          federatedSources: ['CensusChat Internal MCP'],
-          executionTime: 350,
-          confidenceLevel: 0.95,
-          queryPattern: 'medicare_eligibility',
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Show me Medicare eligibility rates in Florida' })
-        .expect(200);
-
-      expect(response.body.metadata.queryTime).toBeGreaterThanOrEqual(0);
-      expect(response.body.metadata.usedMCPAnalytics).toBe(true);
-    });
-  });
-
-  describe('Data Source Reporting', () => {
-    it('should correctly report MCP data source in metadata', async () => {
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({
-        success: true,
-        data: [{ county: 'Miami-Dade', state: 'Florida' }],
-        metadata: {
-          recordCount: 1,
-          federatedSources: ['CensusChat + External MCP'],
-          executionTime: 150,
-          confidenceLevel: 0.95,
-          queryPattern: 'medicare_eligibility',
-        },
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({ query: 'Show me Medicare eligibility rates in Florida' })
-        .expect(200);
-
-      expect(response.body.metadata.dataSource).toBe('CensusChat + External MCP');
-      expect(response.body.metadata.usedMCPAnalytics).toBe(true);
-      expect(response.body.metadata.analysis).toBeDefined();
     });
   });
 
@@ -465,7 +263,6 @@ describe('Query Routes - MCP Integration', () => {
     it('cites the healthcare measure and its caveat in the receipt', async () => {
       const sql = 'SELECT county_name, SUM(age_65_plus) AS seniors FROM block_group_data_expanded GROUP BY 1 LIMIT 50';
       mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisWithSql(sql, 'Florida') });
-      mockHealthcareExecuteQuery.mockResolvedValueOnce({ success: false, data: [], metadata: {} });
       mockMcpExecuteQuery.mockResolvedValueOnce({
         success: true,
         result: { data: [{ county_name: 'Pinellas', seniors: 1 }], metadata: { rowCount: 1, sanitizedSQL: sql } },

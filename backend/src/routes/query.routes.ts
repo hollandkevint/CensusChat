@@ -10,7 +10,6 @@ import { ModelUsage, addUsage, estimateCostUsd, outcomeForStatus, recordQueryTra
 import { getDuckDBPool } from '../utils/duckdbPool';
 import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
-import { getHealthcareAnalyticsModule } from '../modules/healthcare_analytics';
 import { getAuditLogger } from '../utils/auditLogger';
 import { censusChatSecurityPolicy } from '../validation/sqlSecurityPolicies';
 import { isComparisonQuery } from '../agent/agentService';
@@ -66,78 +65,6 @@ const REPHRASE_HINTS = [
 
 // Feature flag for Agent SDK usage (gradual rollout)
 const USE_AGENT_SDK = process.env.USE_AGENT_SDK === 'true';
-
-// Healthcare analytics helper function using FDB-MCP module
-async function tryHealthcareAnalytics(query: string, analysis: any): Promise<any> {
-  try {
-    console.log('🏥 Initializing healthcare analytics module...');
-
-    // Get the healthcare analytics module instance
-    const healthcareModule = getHealthcareAnalyticsModule({
-      enableCaching: true,
-      cacheTTLSeconds: 300,
-      maxConcurrentQueries: 5,
-      queryTimeoutSeconds: 10,
-      enableExternalDataSources: false // Start with internal data
-    });
-
-    // Extract geographic parameters from analysis
-    const locations = analysis?.analysis?.entities?.locations ||
-                     analysis?.entities?.geography ||
-                     ['Florida']; // Default fallback
-
-    // Build query request for the healthcare analytics module
-    const queryRequest = {
-      naturalLanguageQuery: query,
-      parameters: {
-        geography_type: 'state' as const, // Start with state level for broader coverage
-        geography_codes: locations,
-        // Add other parameters based on query content
-        ...(query.toLowerCase().includes('medicare') && { focus_area: 'medicare' }),
-        ...(query.toLowerCase().includes('health') && { focus_area: 'population_health' }),
-        ...(query.toLowerCase().includes('facility') && { focus_area: 'facility_adequacy' })
-      }
-    };
-
-    console.log('📊 Executing healthcare analytics query:', {
-      query: query.substring(0, 100) + '...',
-      geography: locations,
-      queryType: queryRequest.parameters.focus_area || 'general'
-    });
-
-    // Execute the query through the healthcare analytics module
-    const result = await healthcareModule.executeQuery(queryRequest);
-
-    if (result.success && result.data.length > 0) {
-      console.log(`✅ Healthcare analytics successful: ${result.metadata.recordCount} records`);
-
-      return {
-        success: true,
-        data: result.data,
-        metadata: {
-          recordCount: result.metadata.recordCount,
-          dataSource: result.metadata.federatedSources.join(', '),
-          executionTime: result.metadata.executionTime,
-          confidenceLevel: result.metadata.confidenceLevel,
-          queryPattern: result.metadata.queryPattern
-        }
-      };
-    } else {
-      console.log('⚠️ Healthcare analytics returned no data');
-      return {
-        success: false,
-        error: result.error || 'No data returned from healthcare analytics'
-      };
-    }
-
-  } catch (error) {
-    console.error('❌ Healthcare analytics execution failed:', error);
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Unknown healthcare analytics error'
-    };
-  }
-}
 
 // POST /api/v1/queries
 router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
@@ -251,153 +178,122 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           throw new NeedsClarificationError(interpretations);
         }
 
-        // Step 1.5: Check if this is a healthcare analytics request that should use MCP tools
-        const useHealthcareAnalytics = analysis.analysis.intent === 'demographics' &&
-          (query.toLowerCase().includes('medicare') ||
-           query.toLowerCase().includes('health') ||
-           query.toLowerCase().includes('facility') ||
-           query.toLowerCase().includes('eligibility'));
-
-        console.log('🗄️ Starting data query section...');
-        // Step 2: Try healthcare analytics first if applicable, then DuckDB
+        // Step 2: run the model's SQL through the MCP validator and DuckDB.
         let data: any[] = [];
         let totalRecords = 0;
         let dataSource = '';
         let usedDuckDB = false;
-        let usedMCPAnalytics = false;
         let receipt: QueryReceipt | undefined;
+        try {
+          console.log('🐦 Attempting DuckDB query with MCP validation...');
 
-        // Try MCP healthcare analytics first if applicable
-        if (useHealthcareAnalytics) {
-          try {
-            console.log('🏥 Attempting MCP healthcare analytics...');
-
-            const mcpResult = await tryHealthcareAnalytics(query, analysis);
-            if (mcpResult.success) {
-              data = mcpResult.data;
-              totalRecords = mcpResult.metadata.recordCount;
-              dataSource = mcpResult.metadata.dataSource;
-              usedMCPAnalytics = true;
-              console.log('✅ MCP healthcare analytics successful');
-            } else {
-              console.log('⚠️ MCP healthcare analytics failed, falling back to DuckDB');
-            }
-          } catch (mcpError) {
-            console.warn('⚠️ MCP analytics error, falling back to DuckDB:', mcpError);
+          // Run the model's SQL as written. If there is none, refuse: never
+          // patch or replace it with a query for a different question.
+          let sqlQuery = analysis.sqlQuery?.trim();
+          if (!sqlQuery) {
+            throw new CannotAnswerError('No SQL was generated for this question.', REPHRASE_HINTS);
           }
-        }
 
-        // If MCP analytics didn't work, try regular DuckDB query with MCP validation
-        if (!usedMCPAnalytics) {
-          try {
-            console.log('🐦 Attempting DuckDB query with MCP validation...');
+          console.log('🔒 Validating SQL with MCP security layer...');
+          const mcpClient = getCensusChat_MCPClient();
 
-            // Run the model's SQL as written. If there is none, refuse: never
-            // patch or replace it with a query for a different question.
-            let sqlQuery = analysis.sqlQuery?.trim();
-            if (!sqlQuery) {
-              throw new CannotAnswerError('No SQL was generated for this question.', REPHRASE_HINTS);
-            }
+          // Execute, observe, and repair at most MAX_REPAIRS times. The model
+          // sees exactly why the validator rejected its SQL; it never sees a
+          // substitute query, and the loop never widens what is asked.
+          let attempts = 0;
+          let mcpResult;
+          for (;;) {
+            attempts++;
+            mcpResult = await mcpClient.executeQuery(sqlQuery);
+            if (mcpResult.success) break;
 
-            console.log('🔒 Validating SQL with MCP security layer...');
-            const mcpClient = getCensusChat_MCPClient();
-
-            // Execute, observe, and repair at most MAX_REPAIRS times. The model
-            // sees exactly why the validator rejected its SQL; it never sees a
-            // substitute query, and the loop never widens what is asked.
-            let attempts = 0;
-            let mcpResult;
-            for (;;) {
-              attempts++;
-              mcpResult = await mcpClient.executeQuery(sqlQuery);
-              if (mcpResult.success) break;
-
-              getAuditLogger().logValidationFailure(
-                query,
-                sqlQuery,
-                mcpResult.validationErrors || [{ message: mcpResult.error }]
-              );
-
-              // Rejected SQL means we cannot answer as asked (422). Anything else,
-              // such as a database or transport error, means the data is unavailable (503).
-              if (!mcpResult.validationErrors?.length) {
-                throw new DataUnavailableError(mcpResult.error || 'Unknown error');
-              }
-              console.error('❌ MCP validation failed:', mcpResult.validationErrors);
-              const problems: string[] = mcpResult.validationErrors.map(
-                (e: { message?: string }) => e.message || String(e)
-              );
-              const refuse = () =>
-                new CannotAnswerError('The generated SQL did not pass the security validator.', [
-                  ...problems,
-                  ...REPHRASE_HINTS,
-                ]);
-              if (attempts > MAX_REPAIRS) throw refuse();
-
-              let repaired;
-              try {
-                repaired = await anthropicService.repairQuery(query, sqlQuery, problems);
-              } catch (repairError) {
-                console.warn('⚠️ SQL repair failed:', repairError);
-                throw refuse();
-              }
-              traced.usage = addUsage(traced.usage, repaired?.usage);
-              const next = repaired?.sqlQuery?.trim();
-              if (!next) throw refuse();
-              console.log('🔁 Retrying with repaired SQL');
-              sqlQuery = next;
-            }
-
-            data = mcpResult.result.data;
-            totalRecords = mcpResult.result.metadata.rowCount;
-            const executedSql = mcpResult.result.metadata.sanitizedSQL || sqlQuery;
-            // Label the vintage the DATA carries, not the one the code targets.
-            // An unstamped DB predates vintage tracking, so claim nothing.
-            const loadedVintage = await getVintageLabelForQuery(
-              (vintageSql) => getDuckDBPool().query(vintageSql),
-              sqlQuery
-            );
-            dataSource = loadedVintage
-              ? `DuckDB Production (MCP Validated) · ${loadedVintage}`
-              : 'DuckDB Production (MCP Validated)';
-            usedDuckDB = true;
-            const measures = measuresUsed(query, executedSql);
-            receipt = {
-              executedSql,
-              source: 'model',
-              table: tablesReferencedBy(executedSql).join(', '),
-              vintage: loadedVintage,
-              rowCount: totalRecords,
-              measures: measures.map(({ id, name, definition }) => ({ id, name, definition })),
-              attempts,
-              caveats: receiptCaveats(measures, totalRecords),
-            };
-            traced.receipt = receipt;
-
-            // Log successful execution
-            const auditLogger = getAuditLogger();
-            const queryTime = (Date.now() - startTime) / 1000;
-            auditLogger.logSuccess(
+            getAuditLogger().logValidationFailure(
               query,
               sqlQuery,
-              mcpResult.result.metadata.sanitizedSQL,
-              totalRecords,
-              queryTime
+              mcpResult.validationErrors || [{ message: mcpResult.error }]
             );
 
-            console.log('✅ MCP validation passed, query executed successfully');
-            console.log(`   Rows returned: ${totalRecords}`);
-            console.log(`   Sanitized SQL: ${mcpResult.result.metadata.sanitizedSQL?.substring(0, 100)}...`);
-
-          } catch (duckDbError) {
-            // Never substitute sample rows for real data. A failed lookup is
-            // reported as unavailable so nobody acts on invented numbers.
-            const reason = duckDbError instanceof Error ? duckDbError.message : String(duckDbError);
-            if (duckDbError instanceof DataUnavailableError || duckDbError instanceof CannotAnswerError) {
-              throw duckDbError;
+            // Rejected SQL means we cannot answer as asked (422). Anything else,
+            // such as a database or transport error, means the data is unavailable (503).
+            if (!mcpResult.validationErrors?.length) {
+              throw new DataUnavailableError(mcpResult.error || 'Unknown error');
             }
-            throw new DataUnavailableError(reason);
+            console.error('❌ MCP validation failed:', mcpResult.validationErrors);
+            const problems: string[] = mcpResult.validationErrors.map(
+              (e: { message?: string }) => e.message || String(e)
+            );
+            const refuse = () =>
+              new CannotAnswerError('The generated SQL did not pass the security validator.', [
+                ...problems,
+                ...REPHRASE_HINTS,
+              ]);
+            if (attempts > MAX_REPAIRS) throw refuse();
+            // A repair is a second model call; skip it once half the time budget is gone.
+            if (Date.now() - startTime > timeoutMs / 2) throw refuse();
+
+            let repaired;
+            try {
+              repaired = await anthropicService.repairQuery(query, sqlQuery, problems);
+            } catch (repairError) {
+              console.warn('⚠️ SQL repair failed:', repairError);
+              throw refuse();
+            }
+            traced.usage = addUsage(traced.usage, repaired?.usage);
+            const next = repaired?.sqlQuery?.trim();
+            if (!next) throw refuse();
+            console.log('🔁 Retrying with repaired SQL');
+            sqlQuery = next;
           }
+
+          data = mcpResult.result.data;
+          totalRecords = mcpResult.result.metadata.rowCount;
+          const executedSql = mcpResult.result.metadata.sanitizedSQL || sqlQuery;
+          // Label the vintage the DATA carries, not the one the code targets.
+          // An unstamped DB predates vintage tracking, so claim nothing.
+          const loadedVintage = await getVintageLabelForQuery(
+            (vintageSql) => getDuckDBPool().query(vintageSql),
+            sqlQuery
+          );
+          dataSource = loadedVintage
+            ? `DuckDB Production (MCP Validated) · ${loadedVintage}`
+            : 'DuckDB Production (MCP Validated)';
+          usedDuckDB = true;
+          const measures = measuresUsed(query, executedSql);
+          receipt = {
+            executedSql,
+            source: 'model',
+            table: tablesReferencedBy(executedSql).join(', '),
+            vintage: loadedVintage,
+            rowCount: totalRecords,
+            measures: measures.map(({ id, name, definition }) => ({ id, name, definition })),
+            attempts,
+            caveats: receiptCaveats(measures, totalRecords),
+          };
+          traced.receipt = receipt;
+
+          // Log successful execution
+          const auditLogger = getAuditLogger();
+          const queryTime = (Date.now() - startTime) / 1000;
+          auditLogger.logSuccess(
+            query,
+            sqlQuery,
+            mcpResult.result.metadata.sanitizedSQL,
+            totalRecords,
+            queryTime
+          );
+
+          console.log('✅ MCP validation passed, query executed successfully');
+          console.log(`   Rows returned: ${totalRecords}`);
+          console.log(`   Sanitized SQL: ${mcpResult.result.metadata.sanitizedSQL?.substring(0, 100)}...`);
+
+        } catch (duckDbError) {
+          // Never substitute sample rows for real data. A failed lookup is
+          // reported as unavailable so nobody acts on invented numbers.
+          const reason = duckDbError instanceof Error ? duckDbError.message : String(duckDbError);
+          if (duckDbError instanceof DataUnavailableError || duckDbError instanceof CannotAnswerError) {
+            throw duckDbError;
+          }
+          throw new DataUnavailableError(reason);
         }
 
         const queryTime = (Date.now() - startTime) / 1000;
@@ -411,7 +307,6 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             totalRecords,
             dataSource,
             usedDuckDB,
-            usedMCPAnalytics,
             receipt,
             traceId,
             analysis
