@@ -38,6 +38,7 @@ export interface QueryReceipt {
   /** Null when the data carries no single stamped vintage. */
   vintage: string | null;
   rowCount: number;
+  measures: Array<{ id: string; name: string; definition: string }>;
   caveats: string[];
 }
 

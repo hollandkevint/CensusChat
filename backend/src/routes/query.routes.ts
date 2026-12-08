@@ -4,6 +4,7 @@ import { queryRateLimit, censusApiUserRateLimit } from '../middleware/rateLimiti
 import { FallbackService, CensusApiErrorType } from '../services/fallbackService';
 import { getVintageLabelForQuery, tablesReferencedBy } from '../utils/dataVintage';
 import { QueryReceipt } from '../models/query.models';
+import { HealthcareMeasure, measuresUsed } from '../measures/healthcareMeasures';
 import { getDuckDBPool } from '../utils/duckdbPool';
 import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
@@ -37,11 +38,8 @@ class CannotAnswerError extends Error {
 const ROW_CAP = 1000;
 
 /** Plain-language caveats a reader needs before acting on these numbers. */
-function receiptCaveats(question: string, sql: string, rowCount: number): string[] {
-  const caveats: string[] = [];
-  if (/medicare/i.test(question) && /age_65_plus/i.test(sql)) {
-    caveats.push('Medicare eligibility is estimated from the age 65+ population; it is not an enrollment count.');
-  }
+function receiptCaveats(measures: HealthcareMeasure[], rowCount: number): string[] {
+  const caveats = measures.flatMap((m) => (m.caveat ? [m.caveat] : []));
   if (rowCount >= ROW_CAP) {
     caveats.push(`Results stop at the ${ROW_CAP}-row limit; narrow the question to see everything.`);
   }
@@ -307,13 +305,15 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               ? `DuckDB Production (MCP Validated) · ${loadedVintage}`
               : 'DuckDB Production (MCP Validated)';
             usedDuckDB = true;
+            const measures = measuresUsed(query, executedSql);
             receipt = {
               executedSql,
               source: 'model',
               table: tablesReferencedBy(executedSql).join(', '),
               vintage: loadedVintage,
               rowCount: totalRecords,
-              caveats: receiptCaveats(query, executedSql, totalRecords),
+              measures: measures.map(({ id, name, definition }) => ({ id, name, definition })),
+              caveats: receiptCaveats(measures, totalRecords),
             };
 
             // Log successful execution

@@ -20,6 +20,8 @@ export interface QueryReceipt {
   table: string;
   vintage: string | null;
   rowCount: number;
+  /** Healthcare measures the question asked about and the SQL computed. */
+  measures: Array<{ id: string; name: string; definition: string }>;
   caveats: string[];
 }
 

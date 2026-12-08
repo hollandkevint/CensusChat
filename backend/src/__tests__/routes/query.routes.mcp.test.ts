@@ -460,6 +460,27 @@ describe('Query Routes - MCP Integration', () => {
       expect(response.body.metadata.receipt.table).toBe('block_group_data_expanded');
     });
 
+    it('cites the healthcare measure and its caveat in the receipt', async () => {
+      const sql = 'SELECT county_name, SUM(age_65_plus) AS seniors FROM block_group_data_expanded GROUP BY 1 LIMIT 50';
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisWithSql(sql, 'Florida') });
+      mockHealthcareExecuteQuery.mockResolvedValueOnce({ success: false, data: [], metadata: {} });
+      mockMcpExecuteQuery.mockResolvedValueOnce({
+        success: true,
+        result: { data: [{ county_name: 'Pinellas', seniors: 1 }], metadata: { rowCount: 1, sanitizedSQL: sql } },
+      });
+
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Medicare eligible seniors in Florida counties' })
+        .expect(200);
+
+      const receipt = response.body.metadata.receipt;
+      expect(receipt.measures.map((m: { id: string }) => m.id)).toEqual(
+        expect.arrayContaining(['medicare_eligible'])
+      );
+      expect(receipt.caveats.join(' ')).toMatch(/not an enrollment count/);
+    });
+
     it('attaches a receipt describing what actually ran', async () => {
       mockMcpExecuteQuery.mockResolvedValueOnce({
         success: true,

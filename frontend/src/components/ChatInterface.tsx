@@ -351,6 +351,12 @@ export default function ChatInterface({ onQuery }: ChatInterfaceProps) {
                     <dd>{message.metadata.receipt.table || 'unknown'}</dd>
                     <dt className="font-medium">Data vintage</dt>
                     <dd>{message.metadata.receipt.vintage ?? 'not stamped on this data'}</dd>
+                    {message.metadata.receipt.measures.map((measure) => (
+                      <React.Fragment key={measure.id}>
+                        <dt className="font-medium">{measure.name}</dt>
+                        <dd>{measure.definition}</dd>
+                      </React.Fragment>
+                    ))}
                     <dt className="font-medium">Rows</dt>
                     <dd>{message.metadata.receipt.rowCount.toLocaleString()}</dd>
                     <dt className="font-medium">SQL</dt>

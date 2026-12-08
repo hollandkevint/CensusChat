@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tripwire test fails if hardcoded county rows or string-built SQL return to the serving path.
 - Acceptance gate (`backend/src/evals/acceptance.ts`): a weighted pass bar (critical 4x, high 2x, medium 1x, low 0.5x) plus a list of critical errors that fail a run on their own, never averaged away. `npm run eval:gate` replays the golden set offline through the real route and runs in CI. `npm run eval` grades live runs the same way.
 - Golden set: two refusal cases (weather, plan enrollment) and a held-out split that is never used for tuning (`npm run eval -- --split=heldout`).
+- Healthcare measure registry (`backend/src/measures/healthcareMeasures.ts`): "Medicare eligible", "Medicare Advantage market", senior care, pediatric, uninsured seniors and vulnerable-population indicators are each defined once. The SQL prompt is generated from it, answer receipts cite the measures used with their caveats, and tests check every column against the validator allowlist.
+
+### Changed
+- The SQL prompt no longer claims that 65+ counts are "actual counts, NOT estimates" of Medicare eligibility. Receipts now say 65+ is a proxy, not an enrollment count.
 
 ## [0.3.0] - 2026-12-08
 
