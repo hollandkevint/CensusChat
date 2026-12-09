@@ -87,3 +87,6 @@ exclude:
   # Belt and braces behind the docs/plans check in scripts/check-marketing-claims.sh:
   # a plan renders as a live page reprinting every claim it retires.
   - plans/
+  # Ideation and brainstorm docs are working notes, not public pages.
+  - ideation/
+  - brainstorms/
