@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The query route no longer answers a different question than the one asked. It used to replace missing or rejected model SQL with a generic county lookup (built by string interpolation) and patch table names with regex. It now returns `422 CANNOT_ANSWER_AS_ASKED` with `how_to_fix` suggestions and runs nothing.
+- The healthcare analytics module no longer returns hardcoded Miami-Dade, Broward and Palm Beach rows for any query.
+- Removed the unused mock-data fallback strategy from `fallbackService`.
+- Medicare, health and facility questions no longer take a separate healthcare-analytics shortcut. That path answered with no receipt, ran even when the model produced no SQL, and assumed Florida when no place was named. Every answer now goes through the validated SQL path.
+- The one SQL repair is skipped when half the time budget is already used, so a slow request refuses instead of starting a second model call it cannot finish.
+
+### Added
+- Every successful answer carries `metadata.receipt`: the SQL that ran, the tables, the data vintage (null when unstamped), the row count, and caveats such as "65+ is not Medicare enrollment". The chat shows it under "How this was computed".
+- A tripwire test fails if hardcoded county rows or string-built SQL return to the serving path.
+- Acceptance gate (`backend/src/evals/acceptance.ts`): a weighted pass bar (critical 4x, high 2x, medium 1x, low 0.5x) plus a list of critical errors that fail a run on their own, never averaged away. `npm run eval:gate` replays the golden set offline through the real route and runs in CI. `npm run eval` grades live runs the same way.
+- Golden set: two refusal cases (weather, plan enrollment) and a held-out split that is never used for tuning (`npm run eval -- --split=heldout`).
+- One bounded repair: when the validator rejects the model's SQL, the model sees the exact validator errors and gets one more try. A second rejection still refuses. The receipt records `attempts` (1 or 2), and the trace sums the tokens of both calls.
+- Ambiguous questions get `422 NEEDS_CLARIFICATION` with two or three concrete readings to pick from, in place of a guess. The SQL prompt now tells the model to return no SQL when the data cannot answer, not "the closest honest query".
+- Healthcare measure registry (`backend/src/measures/healthcareMeasures.ts`): "Medicare eligible", "Medicare Advantage market", senior care, pediatric, uninsured seniors and vulnerable-population indicators are each defined once. The SQL prompt is generated from it, answer receipts cite the measures used with their caveats, and tests check every column against the validator allowlist.
+- Per-query trace (`backend/src/utils/queryTrace.ts`): every `/queries` request appends one JSON line to `logs/query-trace.jsonl` with the outcome, latency, model tokens (including cache reads and writes), estimated cost, executed SQL, row count, vintage and measures. Responses carry `metadata.traceId`. Cost is null, not guessed, for a model with no price entry. `npm run trace:report` prints the outcome mix, p50/p95 latency and median cost per query. Set `QUERY_TRACE=off` to disable.
+
+### Changed
+- The SQL prompt no longer claims that 65+ counts are "actual counts, NOT estimates" of Medicare eligibility. Receipts now say 65+ is a proxy, not an enrollment count.
+
 ## [0.3.0] - 2026-12-08
 
 Brings CensusChat in line with Anthropic's published engineering guidance on tools, structured output, evals, and agent containment.

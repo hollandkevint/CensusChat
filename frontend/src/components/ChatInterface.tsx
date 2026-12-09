@@ -340,6 +340,42 @@ export default function ChatInterface({ onQuery }: ChatInterfaceProps) {
                 </div>
               )}
 
+              {/* Receipt: what actually produced this answer */}
+              {message.metadata?.receipt && !message.isLoading && (
+                <details className="mt-3 text-sm rounded border border-gray-200 dark:border-gray-700">
+                  <summary className="cursor-pointer px-2 py-1 font-medium text-gray-700 dark:text-gray-200">
+                    How this was computed
+                  </summary>
+                  <dl className="px-2 pb-2 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-gray-600 dark:text-gray-300">
+                    <dt className="font-medium">Table</dt>
+                    <dd>{message.metadata.receipt.table || 'unknown'}</dd>
+                    <dt className="font-medium">Data vintage</dt>
+                    <dd>{message.metadata.receipt.vintage ?? 'not stamped on this data'}</dd>
+                    {message.metadata.receipt.measures.map((measure) => (
+                      <React.Fragment key={measure.id}>
+                        <dt className="font-medium">{measure.name}</dt>
+                        <dd>{measure.definition}</dd>
+                      </React.Fragment>
+                    ))}
+                    <dt className="font-medium">Rows</dt>
+                    <dd>{message.metadata.receipt.rowCount.toLocaleString()}</dd>
+                    <dt className="font-medium">SQL</dt>
+                    <dd>
+                      <pre className="whitespace-pre-wrap break-words text-xs bg-gray-50 dark:bg-gray-800 p-2 rounded">
+                        {message.metadata.receipt.executedSql}
+                      </pre>
+                    </dd>
+                  </dl>
+                  {message.metadata.receipt.caveats.length > 0 && (
+                    <ul className="px-4 pb-2 list-disc text-amber-800 dark:text-amber-200">
+                      {message.metadata.receipt.caveats.map((caveat, idx) => (
+                        <li key={idx}>{caveat}</li>
+                      ))}
+                    </ul>
+                  )}
+                </details>
+              )}
+
               {/* Show metadata for successful queries */}
               {message.metadata && !message.isLoading && (
                 <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">

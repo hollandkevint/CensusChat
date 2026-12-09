@@ -228,25 +228,6 @@ describe('Census API Integration Tests', () => {
   });
 
   describe('Query Processing with Fallback', () => {
-    it('should reject invalid SQL with a 400 and never substitute sample data', async () => {
-      mockExecuteQuery.mockResolvedValue({
-        success: false,
-        error: 'Table not allowed',
-        validationErrors: [{ message: 'Table not allowed' }],
-      });
-
-      const response = await request(app)
-        .post('/api/v1/queries')
-        .send({
-          query: 'Show me Medicare eligible seniors in Florida with income over $50k'
-        });
-
-      expect(response.status).toBe(400);
-      expect(response.body.success).toBe(false);
-      expect(response.body.error).toBe('VALIDATION_ERROR');
-      expect(response.body.data).toBeUndefined();
-    });
-
     it('should return 503 DATA_UNAVAILABLE when the database fails, with no sample data', async () => {
       mockExecuteQuery.mockRejectedValue(new Error('DuckDB connection refused'));
 
