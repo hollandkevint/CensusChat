@@ -21,6 +21,27 @@ import { registerDocumentTools } from './documentTools';
 import { getAuditLogger } from '../utils/auditLogger';
 
 /**
+ * Every census tool only reads. Annotations let clients skip confirmation
+ * prompts for safe calls and show the right trust level.
+ */
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+/** Shown with every validation failure so the caller knows how to fix it. */
+const SQL_FIX_HINT =
+  "Write one SELECT over county_data or block_group_data_expanded with a LIMIT of 1000 or less. " +
+  "Call get_information_schema for the allowed columns. " +
+  "Example: SELECT county_name, population, median_income FROM county_data WHERE state_name = 'Florida' ORDER BY population DESC LIMIT 20";
+
+const SQL_DESCRIPTION =
+  "One DuckDB SELECT statement. Use full state names (state_name = 'Florida', not 'FL'). " +
+  'Include a LIMIT of 1000 or less. No comments or multiple statements.';
+
+/**
  * UI resource configuration for MCP Apps
  */
 interface UIResource {
@@ -124,6 +145,7 @@ async function handleValidateSQLQuery(query: string): Promise<{
             {
               valid: false,
               errors: [{ message: 'Query parameter is required' }],
+              how_to_fix: SQL_FIX_HINT,
             },
             null,
             2
@@ -141,7 +163,7 @@ async function handleValidateSQLQuery(query: string): Promise<{
     content: [
       {
         type: 'text',
-        text: JSON.stringify(result, null, 2),
+        text: JSON.stringify(result.valid ? result : { ...result, how_to_fix: SQL_FIX_HINT }, null, 2),
       },
     ],
     isError: !result.valid,
@@ -166,6 +188,7 @@ async function handleExecuteQuery(query: string): Promise<{
             {
               success: false,
               error: 'Query parameter is required',
+              how_to_fix: SQL_FIX_HINT,
             },
             null,
             2
@@ -195,6 +218,7 @@ async function handleExecuteQuery(query: string): Promise<{
                 success: false,
                 validationErrors: validationResult.errors,
                 message: 'SQL validation failed',
+                how_to_fix: SQL_FIX_HINT,
               },
               null,
               2
@@ -243,6 +267,9 @@ async function handleExecuteQuery(query: string): Promise<{
                 tables: validationResult.tables,
                 columns: validationResult.columns,
               },
+              note: hasMore
+                ? `Returned ${data.length} rows, the query's LIMIT. More rows may exist. Narrow with WHERE, or aggregate with GROUP BY, instead of raising the LIMIT.`
+                : undefined,
             },
             jsonReplacer,
             2
@@ -440,21 +467,32 @@ export function createMcpServer(sessionId: string): McpServer {
   console.log(`[MCP] Creating server for session: ${sessionId}`);
 
   // Register get_information_schema tool
-  server.tool(
+  server.registerTool(
     'get_information_schema',
-    'Get database schema information including tables, columns, and security policies',
-    {},
+    {
+      description:
+        'List the census tables, their columns and types, and the SQL security policy (allowed tables, row limit). ' +
+        'Call this first when you do not know a column name. Tables: county_data (3,144 US counties) and ' +
+        'block_group_data_expanded (about 240,000 neighborhoods with 84 ACS variables).',
+      inputSchema: {},
+      annotations: { title: 'Census schema', ...READ_ONLY_ANNOTATIONS },
+    },
     async () => {
       return handleGetInformationSchema();
     }
   );
 
   // Register validate_sql_query tool
-  server.tool(
+  server.registerTool(
     'validate_sql_query',
-    'Validate a SQL query against security policies without executing it',
     {
-      query: z.string().describe('SQL query to validate'),
+      description:
+        'Check a SQL query against the security policy without running it. Returns valid: true with the sanitized SQL, ' +
+        'or the errors and how to fix them. Use it to test a query before execute_query; execute_query also validates.',
+      inputSchema: {
+        query: z.string().describe(SQL_DESCRIPTION),
+      },
+      annotations: { title: 'Validate census SQL', ...READ_ONLY_ANNOTATIONS },
     },
     async (args) => {
       return handleValidateSQLQuery(args.query);
@@ -467,10 +505,13 @@ export function createMcpServer(sessionId: string): McpServer {
     server,
     'execute_query',
     {
-      description: 'Validate and execute a SQL query on the census database. Results can be displayed in an interactive data table.',
+      description:
+        'Validate and run a read-only SQL query on the census database and return the rows as JSON (at most 1,000). ' +
+        'Use for any question answered by a table of rows. Invalid SQL returns the errors and how to fix them.',
       inputSchema: {
-        query: z.string().describe('SQL SELECT query to execute'),
+        query: z.string().describe(SQL_DESCRIPTION),
       },
+      annotations: { title: 'Run census query', ...READ_ONLY_ANNOTATIONS },
       _meta: {
         ui: {
           resourceUri: 'ui://censuschat/data-table.html',
@@ -490,11 +531,14 @@ export function createMcpServer(sessionId: string): McpServer {
     server,
     'execute_drill_down_query',
     {
-      description: 'Execute a drill-down query to retrieve block groups within a county. Results are paginated using cursor-based navigation.',
+      description:
+        'List the block groups (neighborhoods) inside one county with population, income, age 65+ share and insurance coverage. ' +
+        'Pages through results; pass nextCursor from the previous page to get the next one.',
       inputSchema: {
-        countyFips: z.string().describe('County FIPS code (5 digits: 2 state + 3 county)'),
-        cursor: z.string().optional().describe('Cursor for pagination (geoid of last row from previous page)'),
+        countyFips: z.string().describe('5-digit county FIPS code: 2-digit state + 3-digit county, for example 12103 for Pinellas County, Florida'),
+        cursor: z.string().optional().describe('nextCursor from the previous page. Omit for the first page.'),
       },
+      annotations: { title: 'Drill into a county', ...READ_ONLY_ANNOTATIONS },
       _meta: {
         ui: {
           resourceUri: 'ui://censuschat/data-table.html',
@@ -513,10 +557,13 @@ export function createMcpServer(sessionId: string): McpServer {
     server,
     'execute_comparison_query',
     {
-      description: 'Execute a SQL query for demographic comparison and display as a bar chart. Best for comparing categories (regions, demographics, etc.) with numeric values.',
+      description:
+        'Same as execute_query, but the client draws the rows as a bar chart. Use when comparing a few categories ' +
+        '(regions, age groups) on a numeric measure. Return one label column and one or more numeric columns.',
       inputSchema: {
-        query: z.string().describe('SQL SELECT query comparing categories with numeric values'),
+        query: z.string().describe(SQL_DESCRIPTION),
       },
+      annotations: { title: 'Compare as bar chart', ...READ_ONLY_ANNOTATIONS },
       _meta: {
         ui: {
           resourceUri: 'ui://censuschat/bar-chart.html',
@@ -535,10 +582,13 @@ export function createMcpServer(sessionId: string): McpServer {
     server,
     'execute_trend_query',
     {
-      description: 'Execute a SQL query for trend analysis and display as a line chart. Best for time-series data (year, month, date columns) with numeric values.',
+      description:
+        'Same as execute_query, but the client draws the rows as a line chart. Use only when the rows have a time column ' +
+        '(year or date) and numeric values. Most census tables hold one vintage, so prefer execute_comparison_query otherwise.',
       inputSchema: {
-        query: z.string().describe('SQL SELECT query with time-series data and numeric values'),
+        query: z.string().describe(SQL_DESCRIPTION),
       },
+      annotations: { title: 'Trend as line chart', ...READ_ONLY_ANNOTATIONS },
       _meta: {
         ui: {
           resourceUri: 'ui://censuschat/line-chart.html',

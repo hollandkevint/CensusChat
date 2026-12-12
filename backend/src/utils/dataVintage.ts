@@ -91,7 +91,7 @@ async function loadStamps(query: VintageQuery): Promise<Map<string, string>> {
 }
 
 /** Tables a query may read, per the SQL validator's allowlist. */
-function tablesReferencedBy(sql: string): string[] {
+export function tablesReferencedBy(sql: string): string[] {
   return censusChatSecurityPolicy.allowedTables.filter((table) =>
     new RegExp(`\\b${table}\\b`, 'i').test(sql)
   );

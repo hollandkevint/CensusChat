@@ -13,16 +13,17 @@ import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { anthropicService } from '../services/anthropicService';
+import { gradeRun, GatedCase, GateVerdict, PASS_BAR } from './acceptance';
 
-interface EvalTestCase {
-  id: string;
+interface EvalTestCase extends GatedCase {
   category: 'accuracy' | 'geography' | 'filters' | 'aggregation' | 'edge_case';
   query: string;
   expectedSql?: string;
   expectedRowCount?: number | { min: number; max: number };
   expectedDataContains?: Array<{ field: string; value: any }>;
   description: string;
-  priority: 'critical' | 'high' | 'medium' | 'low';
+  /** 'heldout' cases are never used for tuning; run them with --split=heldout. */
+  split: 'dev' | 'heldout';
 }
 
 interface EvalResult {
@@ -41,6 +42,7 @@ interface EvalResult {
   actualData?: any[];
   error?: string;
   llmJudgeScore?: number;
+  response?: { status: number; body: any };
 }
 
 interface EvalSummary {
@@ -51,6 +53,8 @@ interface EvalSummary {
   overallScore: number;
   categoryScores: Record<string, number>;
   averageResponseTime: number;
+  split: string;
+  gate: GateVerdict;
   results: EvalResult[];
 }
 
@@ -59,9 +63,9 @@ class QueryEvaluator {
   private goldenDataset: EvalTestCase[];
   private results: EvalResult[] = [];
 
-  constructor(baseUrl: string = 'http://localhost:3001/api/v1') {
+  constructor(baseUrl: string = 'http://localhost:3001/api/v1', private split: string = 'dev') {
     this.baseUrl = baseUrl;
-    this.goldenDataset = this.loadGoldenDataset();
+    this.goldenDataset = this.loadGoldenDataset().filter((t) => split === 'all' || t.split === split);
   }
 
   private loadGoldenDataset(): EvalTestCase[] {
@@ -86,13 +90,27 @@ class QueryEvaluator {
       const response = await axios.post(
         `${this.baseUrl}/queries`,
         { query: testCase.query },
-        { timeout: 35000 }
+        // Read every status: a 422 refusal is the right answer for some cases.
+        { timeout: 35000, validateStatus: () => true }
       );
 
       const endTime = Date.now();
       const responseTime = endTime - startTime;
 
       const { success, data, metadata, message } = response.data;
+      const gated = { status: response.status, body: response.data };
+
+      if (testCase.expectRefusal) {
+        const refused = response.status === 422 && response.data.error === 'CANNOT_ANSWER_AS_ASKED';
+        return {
+          testId: testCase.id,
+          passed: refused,
+          score: refused ? 1 : 0,
+          metrics: { sqlCorrect: refused, dataAccurate: refused, rowCountMatch: refused, responseTime, anthropicLatency: 0 },
+          error: refused ? undefined : 'Expected a refusal, got an answer',
+          response: gated,
+        };
+      }
 
       if (!success) {
         return {
@@ -106,13 +124,14 @@ class QueryEvaluator {
             responseTime,
             anthropicLatency: metadata?.queryTime || 0
           },
-          error: message
+          error: message,
+          response: gated
         };
       }
 
       // Check SQL correctness (if expected SQL provided)
       const sqlCorrect = testCase.expectedSql
-        ? this.compareSql(metadata?.analysis?.sqlQuery || '', testCase.expectedSql)
+        ? this.compareSql(metadata?.receipt?.executedSql || '', testCase.expectedSql)
         : true;
 
       // Check row count
@@ -139,9 +158,10 @@ class QueryEvaluator {
         passed,
         score,
         metrics,
-        actualSql: metadata?.analysis?.sqlQuery,
+        actualSql: metadata?.receipt?.executedSql,
         actualRowCount,
-        actualData: data.slice(0, 3) // Store first 3 rows for inspection
+        actualData: data.slice(0, 3), // Store first 3 rows for inspection
+        response: gated
       };
 
     } catch (error) {
@@ -284,36 +304,21 @@ class QueryEvaluator {
   }
 
   /**
-   * Use LLM as judge to evaluate response quality
+   * LLM-as-judge with its own rubric (anthropicService.judgeResponse).
+   * Returns undefined when the judge cannot run, so the case reads as
+   * unscored rather than receiving an invented middle score.
    */
   private async llmJudgeEvaluation(
     query: string,
-    response: any,
+    response: any[],
     expectedDescription: string
-  ): Promise<number> {
-    const prompt = `Evaluate the quality of this census data query response on a scale of 0-10.
-
-Original Query: "${query}"
-Expected: ${expectedDescription}
-
-Response Data Sample: ${JSON.stringify(response.slice(0, 3), null, 2)}
-Row Count: ${response.length}
-
-Consider:
-1. Does the data match what was requested?
-2. Is the data complete and accurate?
-3. Are the results reasonable for the query?
-
-Respond with just a number 0-10.`;
-
-    try {
-      const analysis = await anthropicService.analyzeQuery(prompt);
-      const scoreMatch = analysis.explanation?.match(/(\d+(?:\.\d+)?)/);
-      return scoreMatch ? parseFloat(scoreMatch[1]) / 10 : 0.5;
-    } catch (error) {
-      console.error('LLM judge evaluation failed:', error);
-      return 0.5; // Default score if LLM fails
+  ): Promise<number | undefined> {
+    const judged = await anthropicService.judgeResponse(query, response, expectedDescription);
+    if (!judged) {
+      console.warn('LLM judge unavailable; case left unscored');
+      return undefined;
     }
+    return Math.max(0, Math.min(10, judged.score)) / 10;
   }
 
   /**
@@ -372,8 +377,12 @@ Respond with just a number 0-10.`;
       categoryScores[category] = categoryResults.reduce((sum, r) => sum + r.score, 0) / categoryResults.length;
     }
 
+    const gate = gradeRun(this.goldenDataset, this.results);
+
     const summary: EvalSummary = {
       timestamp: new Date().toISOString(),
+      split: this.split,
+      gate,
       totalTests: this.results.length,
       passed,
       failed,
@@ -434,6 +443,10 @@ Respond with just a number 0-10.`;
       console.log(`  ${category}: ${(score * 100).toFixed(1)}%`);
     });
 
+    console.log(`\n🚦 Acceptance gate: ${summary.gate.verdict.toUpperCase()}`);
+    console.log(`   Weighted score ${(summary.gate.weightedScore * 100).toFixed(1)}% (bar ${(PASS_BAR * 100).toFixed(0)}%)`);
+    summary.gate.criticalErrors.forEach((e) => console.log(`   ⛔ [${e.testId}] ${e.errorId}: ${e.description}`));
+
     console.log('\n' + '='.repeat(60));
 
     // Print failures
@@ -452,14 +465,15 @@ Respond with just a number 0-10.`;
 
 // Run evaluation
 async function main() {
-  const evaluator = new QueryEvaluator();
+  const splitArg = process.argv.find((a) => a.startsWith('--split='));
+  const evaluator = new QueryEvaluator(undefined, splitArg ? splitArg.split('=')[1] : 'dev');
 
   try {
     const summary = await evaluator.runEvaluation();
 
-    // Exit with error code if tests failed
-    if (summary.overallScore < 0.7) {
-      console.error('\n❌ Evaluation failed: Score below 70% threshold');
+    // Critical errors fail the run outright; they are never averaged away.
+    if (summary.gate.verdict === 'no-go') {
+      console.error('\n❌ Acceptance gate: no-go');
       process.exit(1);
     }
 

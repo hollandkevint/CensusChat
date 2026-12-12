@@ -53,7 +53,8 @@ export const queryApi = {
           data.message || 'Query failed',
           response.status,
           data.error,
-          data.suggestions
+          // A 422 CANNOT_ANSWER_AS_ASKED carries its fixes in how_to_fix.
+          data.suggestions ?? data.how_to_fix
         );
       }
 

@@ -4,6 +4,7 @@
  * Used for parallel region comparisons
  */
 import { z } from "zod";
+import { CLAUDE_MODEL } from "../../services/claudeClient";
 import { CENSUS_TOOLS } from "../mcpConfig";
 
 /**
@@ -44,5 +45,5 @@ Always return results in JSON format with:
 - median_income: Median household income
 - key_metrics: Object with additional relevant metrics`,
   tools: [...CENSUS_TOOLS],
-  model: "claude-sonnet-4-20250514",
+  model: CLAUDE_MODEL,
 };

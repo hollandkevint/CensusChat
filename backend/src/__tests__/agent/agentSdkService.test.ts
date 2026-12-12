@@ -91,11 +91,13 @@ describe("agentSdkService", () => {
       const callArgs = mockQuery.mock.calls[0][0];
 
       expect(callArgs.prompt).toBe("Show seniors in Tampa Bay");
-      expect(callArgs.options.model).toBe("claude-sonnet-4-20250514");
+      expect(callArgs.options.model).toBe(process.env.CLAUDE_MODEL || "claude-opus-5-5");
       expect(callArgs.options.mcpServers).toHaveProperty("censuschat");
       expect(callArgs.options.mcpServers.censuschat.type).toBe("http");
       expect(callArgs.options.allowedTools).toContain("mcp__censuschat__execute_query");
-      expect(callArgs.options.permissionMode).toBe("acceptEdits");
+      // Least privilege: no built-in tools, deny anything off the allowlist
+      expect(callArgs.options.tools).toEqual([]);
+      expect(callArgs.options.permissionMode).toBe("dontAsk");
     });
 
     it("should capture session ID from init message", async () => {
@@ -223,6 +225,23 @@ describe("agentSdkService", () => {
 
       const callArgs = mockQuery.mock.calls[0][0];
       expect(callArgs.options.resume).toBe("previous-session-id");
+    });
+
+    it("should pass an abort controller to the Agent SDK", async () => {
+      const mockMessages = [
+        { type: "system", subtype: "init", session_id: "abortable-session" },
+        { type: "result", subtype: "success", result: "Done" },
+      ];
+      mockQuery.mockImplementation(async function* () {
+        for (const msg of mockMessages) {
+          yield msg;
+        }
+      });
+      const abortController = new AbortController();
+
+      await queryWithAgentSdk("Test query", { abortController });
+
+      expect(mockQuery.mock.calls[0][0].options.abortController).toBe(abortController);
     });
   });
 
