@@ -9,7 +9,7 @@ test.describe('Hospital Listening Brief', () => {
 
     await page.locator('#county-select').selectOption('17031');
     await expect(page).toHaveURL(/\/listening-brief\?county=17031$/);
-    await expect(page.getByRole('heading', { name: 'Cook County' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Cook County', exact: true })).toBeVisible();
     await expect(page.getByText('19.6%', { exact: true })).toBeVisible();
     await expect(page.getByText('249', { exact: true }).first()).toBeVisible();
 
