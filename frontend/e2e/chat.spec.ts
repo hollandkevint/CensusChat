@@ -33,8 +33,16 @@ const mockSuccessResponse = {
     queryTime: 1.42,
     totalRecords: 2,
     dataSource: 'US Census Bureau ACS 5-Year',
-    confidenceLevel: 0.95,
-    marginOfError: 2.3
+    receipt: {
+      executedSql: 'SELECT county_name, state_name, population FROM county_data LIMIT 50',
+      source: 'model',
+      table: 'county_data',
+      vintage: 'ACS 2024 5-year',
+      rowCount: 2,
+      measures: [],
+      attempts: 1,
+      caveats: ['ACS figures are survey estimates.']
+    }
   }
 };
 
@@ -113,6 +121,15 @@ test.describe('query flow (mocked backend)', () => {
     // Query metadata is displayed
     await expect(page.getByText(/US Census Bureau ACS 5-Year/)).toBeVisible();
 
+    // Successful answers expose the receipt, including the SQL that ran.
+    await page.getByText('How this was computed').click();
+    await expect(page.getByText('county_data', { exact: true })).toBeVisible();
+    await expect(page.getByText('ACS 2024 5-year', { exact: true })).toBeVisible();
+    await expect(page.getByText('ACS figures are survey estimates.', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText('SELECT county_name, state_name, population FROM county_data LIMIT 50')
+    ).toBeVisible();
+
     // The export affordance is offered for result sets
     await expect(
       page.getByRole('button', { name: /export/i }).first()
@@ -130,8 +147,8 @@ test.describe('query flow (mocked backend)', () => {
         body: JSON.stringify({
           success: false,
           message: 'I could not translate that into a Census query.',
-          error: 'VALIDATION_ERROR',
-          suggestions: [
+          error: 'CANNOT_ANSWER_AS_ASKED',
+          how_to_fix: [
             'Try naming a state or county',
             'Ask about a demographic measure like income or age'
           ]
