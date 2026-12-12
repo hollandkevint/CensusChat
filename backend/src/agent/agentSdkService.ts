@@ -12,6 +12,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { CLAUDE_MODEL } from "../services/claudeClient";
 import { getMcpConfig, CENSUS_TOOLS, McpServersConfig } from "./mcpConfig";
 import { getSessionManager } from "./sessionManager";
+import { QueryReceipt } from "../models/query.models";
 
 /**
  * Options for Agent SDK queries
@@ -23,6 +24,8 @@ export interface AgentSdkOptions {
   systemPrompt?: string;
   resume?: string; // Session ID for continuation
   permissionMode?: "default" | "dontAsk";
+  /** Abort the CLI process when the HTTP request deadline or client closes. */
+  abortController?: AbortController;
 }
 
 /**
@@ -112,6 +115,7 @@ export async function queryWithAgentSdk(
         // outside the allowlist is denied without prompting.
         tools: [],
         permissionMode: options.permissionMode || "dontAsk",
+        abortController: options.abortController,
       },
     })) {
       // Track all messages for debugging
@@ -169,6 +173,8 @@ export async function queryWithAgentSdk(
  */
 export interface ComparisonResponse {
   success: boolean;
+  /** Optional until the adapter can expose the SQL and data metadata it ran. */
+  receipt?: QueryReceipt;
   comparison: {
     regions: Array<{
       region_name: string;
@@ -342,8 +348,11 @@ export class AgentSdkService {
    *
    * Extracts regions from prompt and queries them in parallel using Promise.all
    */
-  async queryComparison(prompt: string): Promise<{ success: boolean; data?: ComparisonResponse; error?: string }> {
-    const result = await queryComparisonParallel(prompt);
+  async queryComparison(
+    prompt: string,
+    options: AgentSdkOptions = {}
+  ): Promise<{ success: boolean; data?: ComparisonResponse; error?: string }> {
+    const result = await queryComparisonParallel(prompt, options);
 
     // Track session for follow-up queries
     if (result.success) {

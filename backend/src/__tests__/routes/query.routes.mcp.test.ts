@@ -49,6 +49,13 @@ jest.mock('../../mcp/mcpClient', () => ({
   getCensusChat_MCPClient: () => ({ executeQuery: mockMcpExecuteQuery }),
 }));
 
+const mockIsComparisonQuery = jest.fn();
+const mockAgentQueryComparison = jest.fn();
+jest.mock('../../agent/agentSdkService', () => ({
+  isComparisonQuery: mockIsComparisonQuery,
+  AgentSdkService: jest.fn(() => ({ queryComparison: mockAgentQueryComparison })),
+}));
+
 jest.mock('../../utils/auditLogger', () => ({
   getAuditLogger: () => ({ logSuccess: jest.fn(), logValidationFailure: jest.fn() }),
 }));
@@ -87,7 +94,11 @@ describe('Query Routes - MCP Integration', () => {
     mockRepairQuery.mockReset();
     mockHealthcareExecuteQuery.mockReset();
     mockMcpExecuteQuery.mockReset();
+    mockIsComparisonQuery.mockReset();
+    mockAgentQueryComparison.mockReset();
+    delete process.env.USE_AGENT_SDK;
     mockAnalyzeQuery.mockResolvedValue(analysisFor(['Florida']));
+    mockIsComparisonQuery.mockReturnValue(false);
   });
 
   describe('Healthcare questions', () => {
@@ -167,6 +178,29 @@ describe('Query Routes - MCP Integration', () => {
       }
     });
 
+    it('aborts the in-flight MCP request when the route timeout fires', async () => {
+      const original = process.env.QUERY_TIMEOUT_MS;
+      process.env.QUERY_TIMEOUT_MS = '50';
+      let signal: AbortSignal | undefined;
+      mockMcpExecuteQuery.mockImplementationOnce((_sql: string, requestSignal?: AbortSignal) => {
+        signal = requestSignal;
+        return new Promise(() => {});
+      });
+
+      try {
+        await request(app)
+          .post('/api/v1/queries')
+          .send({ query: 'Show me Medicare eligibility rates in Florida' })
+          .expect(408);
+
+        expect(signal).toBeDefined();
+        expect(signal?.aborted).toBe(true);
+      } finally {
+        if (original === undefined) delete process.env.QUERY_TIMEOUT_MS;
+        else process.env.QUERY_TIMEOUT_MS = original;
+      }
+    });
+
     it('should handle validation errors from Anthropic service', async () => {
       mockAnalyzeQuery.mockRejectedValueOnce(
         new Error('MCP validation failed: Invalid query format')
@@ -175,12 +209,11 @@ describe('Query Routes - MCP Integration', () => {
       const response = await request(app)
         .post('/api/v1/queries')
         .send({ query: 'invalid query format' })
-        .expect(400);
+        .expect(503);
 
       expect(response.body.success).toBe(false);
-      expect(response.body.error).toBe('VALIDATION_ERROR');
-      expect(response.body.message).toContain('trouble understanding your query');
-      expect(response.body.suggestions).toBeDefined();
+      expect(response.body.error).toBe('MODEL_UNAVAILABLE');
+      expect(response.body.message).toContain('model could not complete');
     });
   });
 
@@ -256,7 +289,7 @@ describe('Query Routes - MCP Integration', () => {
         .send({ query: 'Block groups in Florida' })
         .expect(200);
 
-      expect(mockMcpExecuteQuery).toHaveBeenCalledWith(blockGroupSql);
+      expect(mockMcpExecuteQuery).toHaveBeenCalledWith(blockGroupSql, expect.any(AbortSignal));
       expect(response.body.metadata.receipt.table).toBe('block_group_data_expanded');
     });
 
@@ -307,6 +340,46 @@ describe('Query Routes - MCP Integration', () => {
       expect(response.body.metadata).not.toHaveProperty('usedFallbackQuery');
     });
   });
+
+  describe('Optional Agent SDK path', () => {
+    it('does not return a comparison success without a receipt', async () => {
+      process.env.USE_AGENT_SDK = 'true';
+      mockIsComparisonQuery.mockReturnValue(true);
+      mockAgentQueryComparison.mockResolvedValueOnce({
+        success: true,
+        data: {
+          success: true,
+          comparison: {
+            regions: [{ region_name: 'Tampa Bay', result: 'agent result' }],
+            summary: 'Comparison',
+            differences: [],
+          },
+          explanation: 'Compared one region',
+        },
+      });
+      mockMcpExecuteQuery.mockResolvedValueOnce({
+        success: true,
+        result: {
+          data: [{ county_name: 'Miami-Dade', state_name: 'Florida', population: 2716940 }],
+          metadata: {
+            rowCount: 1,
+            sanitizedSQL: 'SELECT county_name FROM county_data LIMIT 50',
+          },
+        },
+      });
+
+      const response = await request(app)
+        .post('/api/v1/queries')
+        .send({ query: 'Compare Tampa Bay vs Phoenix for seniors' })
+        .expect(200);
+
+      expect(mockAgentQueryComparison).toHaveBeenCalledTimes(1);
+      expect(mockAnalyzeQuery).toHaveBeenCalledTimes(1);
+      expect(response.body.metadata.usedAgentSDK).toBeUndefined();
+      expect(response.body.metadata.receipt).toBeDefined();
+    });
+  });
+
   describe('Query trace', () => {
     const fs = require('fs');
     const os = require('os');
@@ -349,6 +422,18 @@ describe('Query Routes - MCP Integration', () => {
       await request(app).post('/api/v1/queries').send({ query: 'weather in Ohio' }).expect(422);
       await new Promise((r) => setImmediate(r));
       expect(traces()[0].outcome).toBe('refused');
+    });
+
+    it('does not write raw user text to the trace by default', async () => {
+      const question = 'A'.repeat(400);
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor(['Florida']), sqlQuery: '' });
+
+      await request(app).post('/api/v1/queries').send({ query: question }).expect(422);
+      await new Promise((r) => setImmediate(r));
+
+      const [trace] = traces();
+      expect(trace).not.toHaveProperty('question');
+      expect(trace.questionLength).toBe(question.length);
     });
   });
   describe('Repair once, then clarify', () => {

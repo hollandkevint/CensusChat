@@ -1,13 +1,22 @@
 /**
- * One trace record per /queries request: what was asked, what ran, how it
- * ended, and what it cost in tokens, dollars and time. Without this, the
- * "seconds, not weeks" claim and the cost per answer are guesses.
+ * One trace record per /queries request: what ran, how it ended, and what it
+ * cost in tokens, dollars and time. Input contents are omitted by default;
+ * an explicitly enabled preview is bounded before it is written.
  *
  * Records are appended as JSON lines to `<QUERY_TRACE_DIR or ./logs>/query-trace.jsonl`.
  * Set QUERY_TRACE=off to disable. Under NODE_ENV=test nothing is written
  * unless QUERY_TRACE_DIR is set.
  */
-import { appendFileSync, mkdirSync, readFileSync } from 'fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'fs';
+import { randomUUID } from 'crypto';
 import path from 'path';
 
 export interface ModelUsage {
@@ -19,12 +28,23 @@ export interface ModelUsage {
   latencyMs: number;
 }
 
-export type TraceOutcome = 'answered' | 'refused' | 'unavailable' | 'timeout' | 'invalid_input' | 'error';
+export type TraceOutcome =
+  | 'answered'
+  | 'refused'
+  | 'unavailable'
+  | 'timeout'
+  | 'cancelled'
+  | 'invalid_input'
+  | 'error';
 
 export interface QueryTrace {
   traceId: string;
   timestamp: string;
-  question: string;
+  /** Kept only when QUERY_TRACE_INCLUDE_QUESTION=true, and then truncated. */
+  question?: string;
+  /** Length of the original question, retained without its contents. */
+  questionLength?: number;
+  questionTruncated?: boolean;
   outcome: TraceOutcome;
   httpStatus: number;
   latencyMs: number;
@@ -76,6 +96,8 @@ export function outcomeForStatus(status: number): TraceOutcome {
       return 'unavailable';
     case 408:
       return 'timeout';
+    case 499:
+      return 'cancelled';
     case 400:
       return 'invalid_input';
     default:
@@ -93,13 +115,91 @@ function traceFile(): string | null {
   return defaultTracePath();
 }
 
+const DEFAULT_RETENTION_DAYS = 30;
+const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_TEXT_CHARS = 256;
+const TRACE_FILE_NAME = 'query-trace.jsonl';
+
+function positiveNumberEnv(name: string, fallback: number): number {
+  const parsed = Number(process.env[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function maxTextChars(): number {
+  return Math.floor(positiveNumberEnv('QUERY_TRACE_MAX_TEXT_CHARS', DEFAULT_MAX_TEXT_CHARS));
+}
+
+function boundedText(text: string): { value: string; truncated: boolean } {
+  const limit = maxTextChars();
+  return text.length > limit
+    ? { value: text.slice(0, limit), truncated: true }
+    : { value: text, truncated: false };
+}
+
+function sanitizedTrace(trace: QueryTrace): QueryTrace {
+  const question = trace.question;
+  const copy: QueryTrace = { ...trace };
+  delete copy.question;
+  delete copy.questionTruncated;
+
+  if (typeof question === 'string') {
+    copy.questionLength = question.length;
+    if (process.env.QUERY_TRACE_INCLUDE_QUESTION === 'true') {
+      const bounded = boundedText(question);
+      copy.question = bounded.value;
+      copy.questionTruncated = bounded.truncated;
+    }
+  }
+
+  if (typeof copy.executedSql === 'string') {
+    copy.executedSql = boundedText(copy.executedSql).value;
+  }
+
+  return copy;
+}
+
+function traceLogFiles(dir: string): string[] {
+  return readdirSync(dir).filter(
+    (file) => file === TRACE_FILE_NAME || /^query-trace-\d+(?:-[a-f0-9-]+)?\.jsonl$/.test(file)
+  );
+}
+
+/** Keep the active file and rotated files within explicit size and age bounds. */
+function prepareTraceFile(file: string, nextLineBytes: number): void {
+  const dir = path.dirname(file);
+  const retentionMs = positiveNumberEnv('QUERY_TRACE_RETENTION_DAYS', DEFAULT_RETENTION_DAYS) * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - retentionMs;
+
+  for (const name of traceLogFiles(dir)) {
+    const candidate = path.join(dir, name);
+    const stats = statSync(candidate);
+    if (stats.mtimeMs < cutoff) unlinkSync(candidate);
+  }
+
+  let currentSize = 0;
+  try {
+    currentSize = statSync(file).size;
+  } catch {
+    currentSize = 0;
+  }
+
+  const maxBytes = Math.floor(positiveNumberEnv('QUERY_TRACE_MAX_BYTES', DEFAULT_MAX_BYTES));
+  if (currentSize > 0 && currentSize + nextLineBytes > maxBytes) {
+    const rotated = path.join(dir, `query-trace-${Date.now()}-${randomUUID()}.jsonl`);
+    renameSync(file, rotated);
+  }
+}
+
 /** Append one trace. A write failure is logged, never thrown into the request. */
 export function recordQueryTrace(trace: QueryTrace): void {
   const file = traceFile();
   if (!file) return;
   try {
+    const safeTrace = sanitizedTrace(trace);
+    const line = JSON.stringify(safeTrace) + '\n';
     mkdirSync(path.dirname(file), { recursive: true });
-    appendFileSync(file, JSON.stringify(trace) + '\n', 'utf8');
+    prepareTraceFile(file, Buffer.byteLength(line, 'utf8'));
+    appendFileSync(file, line, 'utf8');
   } catch (error) {
     console.error('❌ Failed to write query trace:', error);
   }

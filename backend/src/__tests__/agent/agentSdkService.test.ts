@@ -226,6 +226,23 @@ describe("agentSdkService", () => {
       const callArgs = mockQuery.mock.calls[0][0];
       expect(callArgs.options.resume).toBe("previous-session-id");
     });
+
+    it("should pass an abort controller to the Agent SDK", async () => {
+      const mockMessages = [
+        { type: "system", subtype: "init", session_id: "abortable-session" },
+        { type: "result", subtype: "success", result: "Done" },
+      ];
+      mockQuery.mockImplementation(async function* () {
+        for (const msg of mockMessages) {
+          yield msg;
+        }
+      });
+      const abortController = new AbortController();
+
+      await queryWithAgentSdk("Test query", { abortController });
+
+      expect(mockQuery.mock.calls[0][0].options.abortController).toBe(abortController);
+    });
   });
 
   describe("AgentSdkService", () => {

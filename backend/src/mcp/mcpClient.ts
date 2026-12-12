@@ -24,7 +24,7 @@ export class MCPHttpClient {
    * Initialize MCP session
    * Sends initialize request and stores session ID from response header
    */
-  async initialize(): Promise<void> {
+  async initialize(signal?: AbortSignal): Promise<void> {
     if (this.sessionId) {
       console.log('[MCP Client] Already initialized with session:', this.sessionId);
       return;
@@ -48,6 +48,7 @@ export class MCPHttpClient {
           capabilities: {},
         },
       }),
+      signal,
     });
 
     if (!response.ok) {
@@ -67,9 +68,13 @@ export class MCPHttpClient {
    * Call an MCP tool by name
    * Auto-initializes session if not already connected
    */
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<any> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown> = {},
+    signal?: AbortSignal
+  ): Promise<any> {
     if (!this.sessionId) {
-      await this.initialize();
+      await this.initialize(signal);
     }
 
     console.log(`[MCP Client] Calling tool: ${name}`);
@@ -87,6 +92,7 @@ export class MCPHttpClient {
         method: 'tools/call',
         params: { name, arguments: args },
       }),
+      signal,
     });
 
     if (!response.ok) {
@@ -173,11 +179,12 @@ export class MCPHttpClient {
   /**
    * Get database schema information
    */
-  async getInformationSchema(): Promise<MCPToolCallResult> {
+  async getInformationSchema(signal?: AbortSignal): Promise<MCPToolCallResult> {
     try {
-      const toolResult = await this.callTool('get_information_schema');
+      const toolResult = await this.callTool('get_information_schema', {}, signal);
       return this.parseToolResult(toolResult);
     } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
       console.error('[MCP Client] getInformationSchema error:', error);
       return {
         success: false,
@@ -189,11 +196,12 @@ export class MCPHttpClient {
   /**
    * Validate SQL query against security policies
    */
-  async validateSQLQuery(query: string): Promise<MCPToolCallResult> {
+  async validateSQLQuery(query: string, signal?: AbortSignal): Promise<MCPToolCallResult> {
     try {
-      const toolResult = await this.callTool('validate_sql_query', { query });
+      const toolResult = await this.callTool('validate_sql_query', { query }, signal);
       return this.parseToolResult(toolResult);
     } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
       console.error('[MCP Client] validateSQLQuery error:', error);
       return {
         success: false,
@@ -205,11 +213,12 @@ export class MCPHttpClient {
   /**
    * Execute validated SQL query
    */
-  async executeQuery(query: string): Promise<MCPToolCallResult> {
+  async executeQuery(query: string, signal?: AbortSignal): Promise<MCPToolCallResult> {
     try {
-      const toolResult = await this.callTool('execute_query', { query });
+      const toolResult = await this.callTool('execute_query', { query }, signal);
       return this.parseToolResult(toolResult);
     } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
       console.error('[MCP Client] executeQuery error:', error);
       return {
         success: false,

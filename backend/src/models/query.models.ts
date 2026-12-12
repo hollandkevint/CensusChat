@@ -55,6 +55,8 @@ export interface QueryErrorResponse {
     | 'CANNOT_ANSWER_AS_ASKED'
     | 'NEEDS_CLARIFICATION'
     | 'DATA_UNAVAILABLE'
+    | 'MODEL_UNAVAILABLE'
+    | 'CANCELLED'
     | 'INTERNAL_ERROR';
   suggestions?: string[];
   /** Set with CANNOT_ANSWER_AS_ASKED: what the user can change to get an answer. */

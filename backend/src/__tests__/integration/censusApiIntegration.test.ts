@@ -241,8 +241,7 @@ describe('Census API Integration Tests', () => {
       expect(response.body.data).toBeUndefined();
     });
 
-    it('should provide error details and suggestions when analysis fails', async () => {
-      // Analysis failures surface as a 500 with recovery suggestions.
+    it('should distinguish model failures from query validation failures', async () => {
       mockAnthropicService.analyzeQuery.mockRejectedValue(
         new Error('Unable to parse query')
       );
@@ -253,13 +252,10 @@ describe('Census API Integration Tests', () => {
           query: 'gibberish query that makes no sense'
         });
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(503);
       expect(response.body.success).toBe(false);
-      expect(response.body.error).toBe('VALIDATION_ERROR');
-      expect(response.body.suggestions).toBeDefined();
-      expect(Array.isArray(response.body.suggestions)).toBe(true);
-      expect(response.body.suggestions.length).toBeGreaterThan(0);
-      expect(response.body.errorType).toBeDefined();
+      expect(response.body.error).toBe('MODEL_UNAVAILABLE');
+      expect(response.body.data).toBeUndefined();
     });
 
     it('should maintain response format consistency', async () => {

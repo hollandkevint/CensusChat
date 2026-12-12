@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { anthropicService } from '../services/anthropicService';
 import { queryRateLimit, censusApiUserRateLimit } from '../middleware/rateLimiting';
-import { FallbackService, CensusApiErrorType } from '../services/fallbackService';
+import { FallbackService } from '../services/fallbackService';
 import { getVintageLabelForQuery, tablesReferencedBy } from '../utils/dataVintage';
 import { QueryReceipt } from '../models/query.models';
 import { HealthcareMeasure, measuresUsed } from '../measures/healthcareMeasures';
@@ -22,6 +22,14 @@ class DataUnavailableError extends Error {
   constructor(reason: string) {
     super(`Census data unavailable: ${reason}`);
     this.name = 'DataUnavailableError';
+  }
+}
+
+/** Raised when the model service cannot complete analysis or repair. */
+class ModelUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`Query model unavailable: ${reason}`);
+    this.name = 'ModelUnavailableError';
   }
 }
 
@@ -49,6 +57,28 @@ class NeedsClarificationError extends Error {
   }
 }
 
+class QueryTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`Query processing timeout after ${timeoutMs}ms`);
+    this.name = 'QueryTimeoutError';
+  }
+}
+
+class RequestCancelledError extends Error {
+  constructor() {
+    super('Query request was cancelled by the client');
+    this.name = 'RequestCancelledError';
+  }
+}
+
+function abortReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new RequestCancelledError();
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw abortReason(signal);
+}
+
 /** Plain-language caveats a reader needs before acting on these numbers. */
 function receiptCaveats(measures: HealthcareMeasure[], rowCount: number): string[] {
   const caveats = measures.flatMap((m) => (m.caveat ? [m.caveat] : []));
@@ -63,21 +93,27 @@ const REPHRASE_HINTS = [
   'Ask about one measure at a time, such as population 65+ or median income.',
 ];
 
-// Feature flag for Agent SDK usage (gradual rollout)
-const USE_AGENT_SDK = process.env.USE_AGENT_SDK === 'true';
+// Feature flag for Agent SDK usage (gradual rollout). Read at request time so
+// a process can change the flag between requests without a stale module copy.
+const useAgentSdk = (): boolean => process.env.USE_AGENT_SDK === 'true';
 
 // POST /api/v1/queries
 router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
   const startTime = Date.now();
   const traceId = randomUUID();
   const traced: { usage?: ModelUsage; receipt?: QueryReceipt } = {};
-  res.on('finish', () => {
+  let timeoutHandle: NodeJS.Timeout | undefined;
+  let onRequestAborted: (() => void) | undefined;
+  let traceRecorded = false;
+  const recordFinishedTrace = (statusCode: number) => {
+    if (traceRecorded) return;
+    traceRecorded = true;
     recordQueryTrace({
       traceId,
       timestamp: new Date(startTime).toISOString(),
       question: typeof req.body?.query === 'string' ? req.body.query : '',
-      outcome: outcomeForStatus(res.statusCode),
-      httpStatus: res.statusCode,
+      outcome: outcomeForStatus(statusCode),
+      httpStatus: statusCode,
       latencyMs: Date.now() - startTime,
       usage: traced.usage,
       costUsd: estimateCostUsd(traced.usage),
@@ -86,6 +122,10 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
       vintage: traced.receipt?.vintage,
       measures: traced.receipt?.measures.map((m) => m.id),
     });
+  };
+  res.on('finish', () => recordFinishedTrace(res.statusCode));
+  res.on('close', () => {
+    if (req.aborted) recordFinishedTrace(499);
   });
   console.log('🔍 Query route started, processing request...');
 
@@ -107,17 +147,29 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
     console.log('✅ Input validation passed');
 
     // Timeout budget (default 30s) allows MCP validation and Anthropic API to
-    // complete. Overridable via QUERY_TIMEOUT_MS for testing and tuning.
-    const timeoutMs = parseInt(process.env.QUERY_TIMEOUT_MS || '30000', 10);
-    console.log(`⏱️ Setting up ${timeoutMs}ms timeout...`);
-    const timeout = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Query processing timeout')), timeoutMs);
+    // complete. The same abort signal reaches every upstream call, so a 408
+    // does not leave model or database work running after the response.
+    const parsedTimeoutMs = Number.parseInt(process.env.QUERY_TIMEOUT_MS || '30000', 10);
+    const timeoutMs = Number.isFinite(parsedTimeoutMs) && parsedTimeoutMs > 0 ? parsedTimeoutMs : 30000;
+    const abortController = new AbortController();
+    const timeoutError = new QueryTimeoutError(timeoutMs);
+    let rejectRequestCancellation: ((reason: Error) => void) | undefined;
+    const requestCancelled = new Promise<never>((_, reject) => {
+      rejectRequestCancellation = reject;
     });
-    console.log('✅ Timeout configured');
+    onRequestAborted = () => {
+      const cancellation = new RequestCancelledError();
+      if (!abortController.signal.aborted) abortController.abort(cancellation);
+      rejectRequestCancellation?.(cancellation);
+    };
+    req.once('aborted', onRequestAborted);
+    if (req.aborted) onRequestAborted();
+    console.log(`⏱️ Setting up ${timeoutMs}ms timeout...`);
 
     // Process query with MCP validation service
-    const processQuery = async () => {
+    const processQuery = async (signal: AbortSignal) => {
       try {
+        throwIfAborted(signal);
         console.log('🤖 Starting MCP validation service...');
 
         // Step 0: Map state abbreviations to full names (CA → California)
@@ -125,7 +177,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         console.log(`📝 Preprocessed query: "${preprocessedQuery}"`);
 
         // Agent SDK path (opt-in via feature flag)
-        if (USE_AGENT_SDK) {
+        if (useAgentSdk()) {
           console.log('🤖 Using Agent SDK for query processing...');
 
           // Comparisons go to the Agent SDK, which reads data only through MCP tools
@@ -134,9 +186,14 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           if (isComparison) {
             console.log('📊 Comparison query detected - using AgentSdkService with parallel execution');
             const agentSdkService = new AgentSdkService();
-            const agentResult = await agentSdkService.queryComparison(preprocessedQuery);
+            const agentResult = await agentSdkService.queryComparison(preprocessedQuery, { abortController });
+            throwIfAborted(signal);
 
-            if (agentResult.success && agentResult.data) {
+            // The comparison adapter currently does not expose the SQL, table,
+            // vintage and row count needed for a receipt. Never report its
+            // success as an answer until that provenance exists.
+            if (agentResult.success && agentResult.data?.receipt) {
+              traced.receipt = agentResult.data.receipt;
               const queryTime = (Date.now() - startTime) / 1000;
               return {
                 success: true,
@@ -150,10 +207,14 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
                   usedAgentSDK: true,
                   parallelExecution: true,
                   analysis: { explanation: agentResult.data.explanation },
+                  receipt: agentResult.data.receipt,
                 },
               };
             }
-            console.warn('AgentSdkService comparison failed, using the standard flow:', agentResult.error);
+            console.warn(
+              'AgentSdkService comparison did not provide a receipt, using the standard flow:',
+              agentResult.error
+            );
           }
 
           // Non-comparison queries use the standard flow below. The older
@@ -164,10 +225,12 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         // Step 1: Use MCP service to analyze and validate the query
         let analysis;
         try {
-          analysis = await anthropicService.analyzeQuery(preprocessedQuery);
+          analysis = await anthropicService.analyzeQuery(preprocessedQuery, signal);
+          throwIfAborted(signal);
         } catch (analysisError) {
+          if (signal.aborted) throw abortReason(signal);
           const message = analysisError instanceof Error ? analysisError.message : 'Unknown error';
-          throw new Error(`MCP validation failed: ${message}`);
+          throw new ModelUnavailableError(message);
         }
         console.log('✅ MCP analysis complete:', analysis);
         traced.usage = analysis.usage;
@@ -204,7 +267,9 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           let mcpResult;
           for (;;) {
             attempts++;
-            mcpResult = await mcpClient.executeQuery(sqlQuery);
+            throwIfAborted(signal);
+            mcpResult = await mcpClient.executeQuery(sqlQuery, signal);
+            throwIfAborted(signal);
             if (mcpResult.success) break;
 
             getAuditLogger().logValidationFailure(
@@ -233,10 +298,14 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
             let repaired;
             try {
-              repaired = await anthropicService.repairQuery(query, sqlQuery, problems);
+              repaired = await anthropicService.repairQuery(query, sqlQuery, problems, signal);
+              throwIfAborted(signal);
             } catch (repairError) {
+              if (signal.aborted) throw abortReason(signal);
               console.warn('⚠️ SQL repair failed:', repairError);
-              throw refuse();
+              throw new ModelUnavailableError(
+                repairError instanceof Error ? repairError.message : 'SQL repair failed'
+              );
             }
             traced.usage = addUsage(traced.usage, repaired?.usage);
             const next = repaired?.sqlQuery?.trim();
@@ -289,6 +358,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         } catch (duckDbError) {
           // Never substitute sample rows for real data. A failed lookup is
           // reported as unavailable so nobody acts on invented numbers.
+          if (signal.aborted) throw abortReason(signal);
           const reason = duckDbError instanceof Error ? duckDbError.message : String(duckDbError);
           if (duckDbError instanceof DataUnavailableError || duckDbError instanceof CannotAnswerError) {
             throw duckDbError;
@@ -313,10 +383,14 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           }
         };
       } catch (error) {
+        if (signal.aborted) throw abortReason(signal);
         if (
           error instanceof DataUnavailableError ||
           error instanceof CannotAnswerError ||
-          error instanceof NeedsClarificationError
+          error instanceof NeedsClarificationError ||
+          error instanceof ModelUnavailableError ||
+          error instanceof QueryTimeoutError ||
+          error instanceof RequestCancelledError
         ) {
           throw error;
         }
@@ -324,8 +398,18 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
       }
     };
 
-    // Race between query processing and timeout
-    const result = await Promise.race([processQuery(), timeout]);
+    // Race the work against the deadline and client cancellation. The work
+    // promise is kept handled after the race so an aborted upstream rejection
+    // cannot become an unhandled process error.
+    const processPromise = processQuery(abortController.signal);
+    void processPromise.catch(() => undefined);
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        if (!abortController.signal.aborted) abortController.abort(timeoutError);
+        reject(timeoutError);
+      }, timeoutMs);
+    });
+    const result = await Promise.race([processPromise, timeoutPromise, requestCancelled]);
 
     // Convert BigInts to strings for JSON serialization
     const serializedResult = JSON.parse(JSON.stringify(result, (_key, value) =>
@@ -333,17 +417,34 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
     ));
 
     res.json(serializedResult);
+    clearTimeout(timeoutHandle);
+    if (onRequestAborted) req.off('aborted', onRequestAborted);
 
   } catch (error) {
     const queryTime = (Date.now() - startTime) / 1000;
+    clearTimeout(timeoutHandle);
+    if (onRequestAborted) req.off('aborted', onRequestAborted);
 
     // Handle timeout specifically
-    if (error instanceof Error && error.message === 'Query processing timeout') {
+    if (error instanceof QueryTimeoutError) {
       return res.status(408).json({
         success: false,
         message: 'Query processing took too long. Please try a simpler query or try again.',
         error: 'TIMEOUT',
         queryTime
+      });
+    }
+
+    if (error instanceof RequestCancelledError) {
+      // The client has already gone away when `aborted` fires; do not try to
+      // write a 499 onto a destroyed socket. The trace still records the
+      // cancellation through the request's final status when available.
+      if (req.aborted || req.destroyed || res.headersSent || res.writableEnded || res.destroyed) return;
+      return res.status(499).json({
+        success: false,
+        message: 'The query request was cancelled before it completed.',
+        error: 'CANCELLED',
+        queryTime,
       });
     }
 
@@ -354,6 +455,15 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         error: 'DATA_UNAVAILABLE',
         queryTime,
         fallbackUsed: false
+      });
+    }
+
+    if (error instanceof ModelUnavailableError) {
+      return res.status(503).json({
+        success: false,
+        message: 'The query model could not complete this request right now. Please try again.',
+        error: 'MODEL_UNAVAILABLE',
+        queryTime,
       });
     }
 
@@ -375,21 +485,6 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
         error: 'CANNOT_ANSWER_AS_ASKED',
         how_to_fix: error.howToFix,
         queryTime,
-      });
-    }
-
-    // Handle validation errors with helpful suggestions
-    if (error instanceof Error && error.message.includes('MCP validation failed')) {
-      const suggestions = FallbackService.getSuggestions(CensusApiErrorType.INVALID_QUERY);
-
-      return res.status(400).json({
-        success: false,
-        message: 'I had trouble understanding your query. Please try rephrasing or being more specific.',
-        error: 'VALIDATION_ERROR',
-        suggestions,
-        queryTime,
-        fallbackUsed: false,
-        errorType: CensusApiErrorType.INVALID_QUERY
       });
     }
 

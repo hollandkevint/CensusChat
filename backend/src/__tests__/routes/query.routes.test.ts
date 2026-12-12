@@ -32,6 +32,7 @@ import { getHealthcareAnalyticsModule } from '../../modules/healthcare_analytics
 jest.mock('../../services/anthropicService', () => ({
   anthropicService: {
     analyzeQuery: jest.fn(),
+    repairQuery: jest.fn(),
   },
 }));
 
@@ -98,6 +99,8 @@ describe('POST /api/v1/queries', () => {
     mockGetHealthcareModule.mockReturnValue({
       executeQuery: jest.fn().mockResolvedValue({ success: false, error: 'disabled in test' }),
     });
+    mockAnthropicService.repairQuery.mockReset();
+    mockAnthropicService.repairQuery.mockResolvedValue(null);
   });
 
   it('should successfully process a valid query via the MCP/DuckDB path', async () => {
@@ -144,7 +147,8 @@ describe('POST /api/v1/queries', () => {
     expect(response.body.metadata.dataSource).toContain('MCP Validated');
     expect(response.body.metadata.analysis.analysis).toEqual(mockAnalysis);
     expect(mockAnthropicService.analyzeQuery).toHaveBeenCalledWith(
-      'Show me Medicare eligible seniors in Florida with income over $50k'
+      'Show me Medicare eligible seniors in Florida with income over $50k',
+      expect.any(AbortSignal)
     );
   });
 
@@ -221,7 +225,7 @@ describe('POST /api/v1/queries', () => {
     expect(response.body.data).toBeUndefined();
   });
 
-  it('should return 400 with suggestions when query analysis fails validation', async () => {
+  it('should return 503 when the query model is unavailable', async () => {
     mockAnthropicService.analyzeQuery.mockRejectedValue(
       new Error('Unable to parse query')
     );
@@ -230,11 +234,9 @@ describe('POST /api/v1/queries', () => {
       .post('/api/v1/queries')
       .send({ query: 'gibberish query that makes no sense' });
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(503);
     expect(response.body.success).toBe(false);
-    expect(response.body.error).toBe('VALIDATION_ERROR');
-    expect(response.body.suggestions).toBeDefined();
-    expect(response.body.suggestions.length).toBeGreaterThan(0);
+    expect(response.body.error).toBe('MODEL_UNAVAILABLE');
   });
 
   it('should process queries within 2 second requirement', async () => {

@@ -87,6 +87,16 @@ describe('anthropicService.analyzeQuery request', () => {
     expect(params.messages[0].content).toBe('<user_query>\nseniors in Florida\n</user_query>');
   });
 
+  it('passes the request abort signal through to the SDK', async () => {
+    mockParse.mockResolvedValue({ stop_reason: 'end_turn', parsed_output: VALID_ANALYSIS });
+    const { service } = loadModules();
+    const controller = new AbortController();
+
+    await service.anthropicService.analyzeQuery('seniors in Florida', controller.signal);
+
+    expect(mockParse.mock.calls[0][1]).toEqual({ signal: controller.signal });
+  });
+
   it('surfaces a refusal as an error instead of returning partial output', async () => {
     mockParse.mockResolvedValue({ stop_reason: 'refusal', stop_details: { category: null }, parsed_output: null });
     const { service } = loadModules();

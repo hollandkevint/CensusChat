@@ -110,14 +110,25 @@ Query Selection Logic:
 - Use block_group_data_expanded when: User wants detailed/neighborhood data, mentions "block groups", asks for specific demographics like age breakdowns, race/ethnicity, health metrics, income bands, or technology/transportation patterns
 - Use county_data when: User asks for state/county overview, broad comparisons, or simpler aggregates`;
 
+function abortReason(signal: AbortSignal, fallback?: unknown): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  if (fallback instanceof Error) return fallback;
+  return new Error('Request aborted');
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortReason(signal);
+}
+
 class AnthropicService {
-  async analyzeQuery(userQuery: string): Promise<CensusQueryResponse> {
+  async analyzeQuery(userQuery: string, signal?: AbortSignal): Promise<CensusQueryResponse> {
+    throwIfAborted(signal);
     // Demo mode only: without a key there is no model to call.
     const client = getClaudeClient();
     if (!client) {
       return this.getFallbackResponse(userQuery);
     }
-    return this.runAnalysis(client, wrapUntrusted('user_query', userQuery));
+    return this.runAnalysis(client, wrapUntrusted('user_query', userQuery), signal);
   }
 
   /**
@@ -125,7 +136,13 @@ class AnthropicService {
    * rejected it, and writes a corrected query for the same question. Returns
    * null when no model is configured.
    */
-  async repairQuery(userQuery: string, failedSql: string, problems: string[]): Promise<CensusQueryResponse | null> {
+  async repairQuery(
+    userQuery: string,
+    failedSql: string,
+    problems: string[],
+    signal?: AbortSignal
+  ): Promise<CensusQueryResponse | null> {
+    throwIfAborted(signal);
     const client = getClaudeClient();
     if (!client) return null;
     const content = [
@@ -134,13 +151,18 @@ class AnthropicService {
       wrapUntrusted('validator_errors', problems.join('\n')),
       'The previous SQL was rejected for the reasons above. Write a corrected query that answers the same question, following the rules. If the question cannot be answered from these tables, return an empty sqlQuery.',
     ].join('\n');
-    return this.runAnalysis(client, content);
+    return this.runAnalysis(client, content, signal);
   }
 
-  private async runAnalysis(client: NonNullable<ReturnType<typeof getClaudeClient>>, content: string): Promise<CensusQueryResponse> {
+  private async runAnalysis(
+    client: NonNullable<ReturnType<typeof getClaudeClient>>,
+    content: string,
+    signal?: AbortSignal
+  ): Promise<CensusQueryResponse> {
 
     const startedAt = Date.now();
     try {
+      throwIfAborted(signal);
       const response = await client.beta.messages.parse({
         model: CLAUDE_MODEL,
         max_tokens: 16000,
@@ -162,7 +184,7 @@ class AnthropicService {
             content,
           },
         ],
-      });
+      }, signal ? { signal } : undefined);
 
       assertUsableStop(response);
       if (!response.parsed_output) {
@@ -181,6 +203,7 @@ class AnthropicService {
         : undefined;
       return { ...response.parsed_output, usage };
     } catch (error) {
+      if (signal?.aborted) throw abortReason(signal, error);
       console.error('Anthropic API error:', error);
       throw new Error(`Query analysis failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
