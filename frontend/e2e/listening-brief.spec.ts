@@ -12,6 +12,8 @@ test.describe('Hospital Listening Brief', () => {
     await expect(page.getByRole('heading', { name: 'Cook County', exact: true })).toBeVisible();
     await expect(page.getByText('19.6%', { exact: true })).toBeVisible();
     await expect(page.getByText('249', { exact: true }).first()).toBeVisible();
+    await expect(page.locator('.print-handout')).not.toContainText('Ask this first: Ask:');
+    await expect(page.locator('main')).not.toContainText('First action: Ask:');
 
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Export .txt' }).click();
@@ -40,5 +42,32 @@ test.describe('Hospital Listening Brief', () => {
 
     await page.goto('/listening-brief');
     await expect(page.getByRole('heading', { name: 'Los Angeles County', exact: true })).toBeVisible();
+  });
+
+  test('offline demo rejects unsupported hashes and recovers through the chooser', async ({ page }) => {
+    await page.goto('/listening-brief-offline.html');
+    await expect(page.locator('#county')).toHaveValue('06037');
+    await expect(page.locator('#brief')).toContainText('Los Angeles County');
+
+    await page.goto('/listening-brief-offline.html#99999');
+    await expect(page.locator('#brief [role="alert"]')).toContainText('County not available');
+    await expect(page.locator('#county')).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Export .txt' })).toHaveCount(0);
+    await expect(page.locator('#brief')).not.toContainText('Los Angeles County');
+
+    await page.locator('#county').selectOption('17031');
+    await expect(page).toHaveURL(/listening-brief-offline\.html#17031$/);
+    await expect(page.locator('#brief')).toContainText('Cook County');
+    await expect(page.getByRole('button', { name: 'Export .txt' })).toBeVisible();
+
+    await page.evaluate(() => { window.location.hash = '#99999'; });
+    await expect(page.locator('#brief [role="alert"]')).toContainText('County not available');
+    await expect(page.getByRole('button', { name: 'Print' })).toHaveCount(0);
+
+    await page.locator('#county').selectOption('12103');
+    await expect(page).toHaveURL(/listening-brief-offline\.html#12103$/);
+    await expect(page.locator('#brief')).toContainText('Pinellas County');
+    await expect(page.getByRole('button', { name: 'Export .txt' })).toBeVisible();
+    await expect(page.locator('#brief')).not.toContainText('Ask this first: Ask:');
   });
 });

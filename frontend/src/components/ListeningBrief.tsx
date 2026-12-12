@@ -75,6 +75,7 @@ function SourceLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 function PrintHandout({ county, guidance }: { county: ListeningBriefCounty; guidance: ListeningBriefGuidance }) {
+  const firstAction = guidance.firstAction.replace(/^Ask:\s*/, '');
   const hiddenAcs = new Set(
     guidance.leadMetric.includes('noVehiclePct') && guidance.leadMetric.includes('age65PlusPct')
       ? ['noVehiclePct', 'age65PlusPct']
@@ -109,7 +110,7 @@ function PrintHandout({ county, guidance }: { county: ListeningBriefCounty; guid
       <section className="print-lead">
         <p className="print-kicker">Local lead</p>
         <h2>{guidance.localLead}</h2>
-        <p><strong>Ask this first:</strong> {guidance.firstAction}</p>
+        <p><strong>Ask this first:</strong> {firstAction}</p>
       </section>
       <div className="print-grid">
         <section className="print-card">
@@ -166,6 +167,7 @@ export default function ListeningBrief({ initialCountyParam }: ListeningBriefPro
   const [notice, setNotice] = useState<string | null>(null);
   const county = useMemo(() => getListeningBrief(fips), [fips]);
   const guidance = useMemo(() => getListeningBriefGuidance(county), [county]);
+  const firstAction = guidance.firstAction.replace(/^Ask:\s*/, '');
   const plainText = useMemo(() => buildListeningBriefText(county), [county]);
 
   useEffect(() => {
@@ -265,7 +267,7 @@ export default function ListeningBrief({ initialCountyParam }: ListeningBriefPro
           <div className="rounded-2xl border border-[#e8c4ba] bg-[#fff2ed] p-6">
             <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#a8321b]">Start here</p>
             <h2 className="mt-2 text-2xl font-semibold tracking-tight text-slate-950">{guidance.localLead}</h2>
-            <p className="mt-4 text-sm font-medium text-[#8e2a18]"><strong>First action:</strong> {guidance.firstAction}</p>
+            <p className="mt-4 text-sm font-medium text-[#8e2a18]"><strong>First action:</strong> {firstAction}</p>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-slate-950 p-6 text-white">
             <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-300">Selected place</p>
