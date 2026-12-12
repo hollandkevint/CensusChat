@@ -5,7 +5,7 @@ test.describe('Hospital Listening Brief', () => {
     await page.goto('/listening-brief?county=06037');
 
     await expect(page.getByRole('heading', { name: 'Hospital Listening Brief' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Los Angeles County' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Los Angeles County', exact: true })).toBeVisible();
 
     await page.locator('#county-select').selectOption('17031');
     await expect(page).toHaveURL(/\/listening-brief\?county=17031$/);
@@ -24,7 +24,7 @@ test.describe('Hospital Listening Brief', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/listening-brief?county=12103');
 
-    await expect(page.getByRole('heading', { name: 'Pinellas County' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pinellas County', exact: true })).toBeVisible();
     await expect(page.getByText('Not published', { exact: true })).toHaveCount(4);
     const overflows = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     expect(overflows).toBe(false);
