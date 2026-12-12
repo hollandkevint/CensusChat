@@ -7,9 +7,13 @@ import {
   buildListeningBriefText,
   formatCount,
   formatPercent,
+  getListeningBriefGuidance,
   getListeningBrief,
   getPlacesMeasure,
+  isSupportedFips,
   listeningBrief,
+  type ListeningBriefCounty,
+  type ListeningBriefGuidance,
   type PlacesMeasure,
 } from '@/lib/listeningBrief';
 
@@ -70,15 +74,113 @@ function SourceLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-export default function ListeningBrief() {
-  const [fips, setFips] = useState(listeningBrief.defaultFips);
+function PrintHandout({ county, guidance }: { county: ListeningBriefCounty; guidance: ListeningBriefGuidance }) {
+  const hiddenAcs = new Set(
+    guidance.leadMetric.includes('noVehiclePct') && guidance.leadMetric.includes('age65PlusPct')
+      ? ['noVehiclePct', 'age65PlusPct']
+      : guidance.leadMetric.includes('noVehiclePct')
+        ? ['noVehiclePct']
+        : []
+  );
+  const hiddenPlaces = guidance.leadMetric.includes('places:FOODINSECU')
+    ? new Set(['FOODINSECU'])
+    : county.fips === '12103'
+      ? new Set(['LACKTRPT', 'FOODINSECU'])
+      : new Set<string>();
+  const acsRows: Array<[string, string, string, string]> = [
+    ['population', 'Population', formatCount(county.acs.population), 'people'],
+    ['age65PlusPct', 'Age 65+', formatPercent(county.acs.age65PlusPct), 'population'],
+    ['povertyPct', 'Below poverty', formatPercent(county.acs.povertyPct), 'population'],
+    ['noVehiclePct', 'No vehicle', formatPercent(county.acs.noVehiclePct), 'occupied housing units'],
+    ['uninsured19to64Pct', 'Uninsured, ages 19–64', formatPercent(county.acs.uninsured19to64Pct), 'civilian noninstitutionalized population ages 19–64'],
+  ];
+  const placesRows = county.places.filter((measure) => !hiddenPlaces.has(measure.measureId));
+
+  return (
+    <article className="print-handout" aria-label={`${county.name} printable listening brief`}>
+      <div className="print-head">
+        <div>
+          <p className="print-kicker">CensusChat · hospital listening brief</p>
+          <h1>{county.name}</h1>
+          <p>{county.state} · county FIPS {county.fips}</p>
+        </div>
+        <p className="print-date">Pinned slice<br />{listeningBrief.generatedOn}</p>
+      </div>
+      <section className="print-lead">
+        <p className="print-kicker">Local lead</p>
+        <h2>{guidance.localLead}</h2>
+        <p><strong>Ask this first:</strong> {guidance.firstAction}</p>
+      </section>
+      <div className="print-grid">
+        <section className="print-card">
+          <h3>ACS context</h3>
+          <p className="print-meta">2020–2024 5-year survey estimates</p>
+          <dl>
+            {acsRows.filter(([id]) => !hiddenAcs.has(id)).map(([, label, value, denominator]) => (
+              <div key={label} className="print-stat"><dt>{label}</dt><dd>{value}</dd><span>{denominator}</span></div>
+            ))}
+          </dl>
+          <p className="print-note">Survey estimates carry sampling error. Denominators vary by measure.</p>
+        </section>
+        <section className="print-card">
+          <h3>CDC PLACES signals</h3>
+          <p className="print-meta">2023 modeled crude prevalence · 2025 release</p>
+          <dl>
+            {placesRows.map((measure) => (
+              <div key={measure.measureId} className="print-stat">
+                <dt>{measure.label}</dt>
+                <dd>{measure.status === 'published' && measure.value !== null ? `${formatPercent(measure.value)} (${formatPercent(measure.low)}–${formatPercent(measure.high)})` : 'Not published'}</dd>
+                <span>{measure.status === 'published' ? 'adults · 95% CI' : 'not zero; do not infer'}</span>
+              </div>
+            ))}
+          </dl>
+          <p className="print-note">Model estimates are not rankings, trends, counts of named people, or community input.</p>
+        </section>
+        <section className="print-card">
+          <h3>HRSA listed sites</h3>
+          <div className="print-stat print-big-stat"><dd>{formatCount(county.hrsa.activeSiteRecords)}</dd><span>active service-delivery site records</span></div>
+          <p className="print-note">A record count is not capacity, appointment availability, travel time, quality, or an access rate.</p>
+          <h3 className="print-follow-up-heading">Follow-up questions</h3>
+          <ul className="print-questions">
+            {guidance.localQuestions.slice(1).map((question) => <li key={question}>{question}</li>)}
+          </ul>
+        </section>
+      </div>
+      <footer className="print-footer">
+        <p><strong>Sources and limits.</strong> County figures are joined by FIPS in the pinned {listeningBrief.schemaVersion} slice. ACS retrieved {listeningBrief.sources.acs.retrievedOn}; CDC PLACES retrieved {listeningBrief.sources.places.retrievedOn}; HRSA retrieved {listeningBrief.sources.hrsa.retrievedOn}.</p>
+        <p><SourceLink href={listeningBrief.sources.acs.url}>ACS endpoint</SourceLink> · <SourceLink href={listeningBrief.sources.places.landingUrl!}>CDC PLACES dataset</SourceLink> · <SourceLink href="https://www.cdc.gov/places/faqs/">PLACES FAQ</SourceLink> · <SourceLink href={listeningBrief.sources.hrsa.url}>HRSA download</SourceLink></p>
+        <p>Use these public figures to choose what to ask next. They do not represent community input, clinical advice, regulatory compliance, or a recommendation to fund an intervention.</p>
+      </footer>
+    </article>
+  );
+}
+
+interface ListeningBriefProps {
+  initialCountyParam?: string;
+}
+
+export default function ListeningBrief({ initialCountyParam }: ListeningBriefProps) {
+  const initialInvalidFips = initialCountyParam !== undefined && !isSupportedFips(initialCountyParam) ? initialCountyParam : null;
+  const [fips, setFips] = useState(initialInvalidFips === null && initialCountyParam ? initialCountyParam : listeningBrief.defaultFips);
+  const [invalidFips, setInvalidFips] = useState<string | null>(initialInvalidFips);
   const [notice, setNotice] = useState<string | null>(null);
   const county = useMemo(() => getListeningBrief(fips), [fips]);
+  const guidance = useMemo(() => getListeningBriefGuidance(county), [county]);
   const plainText = useMemo(() => buildListeningBriefText(county), [county]);
 
   useEffect(() => {
-    const queryFips = new URLSearchParams(window.location.search).get('county');
-    if (queryFips && listeningBrief.counties.some((item) => item.fips === queryFips)) setFips(queryFips);
+    const values = new URLSearchParams(window.location.search).getAll('county');
+    if (values.length === 0) {
+      setFips(listeningBrief.defaultFips);
+      setInvalidFips(null);
+      return;
+    }
+    if (values.length === 1 && isSupportedFips(values[0])) {
+      setFips(values[0]);
+      setInvalidFips(null);
+      return;
+    }
+    setInvalidFips(values.join(',') || '(empty)');
   }, []);
 
   function selectCounty(nextFips: string) {
@@ -87,6 +189,7 @@ export default function ListeningBrief() {
     url.searchParams.set('county', nextFips);
     window.history.replaceState({}, '', url);
     setNotice(null);
+    setInvalidFips(null);
   }
 
   async function copyBrief() {
@@ -126,10 +229,10 @@ export default function ListeningBrief() {
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#bd3b1f]">CensusChat · no signup · no key</p>
           <h1 className="mt-3 text-4xl font-semibold tracking-tight text-slate-950 sm:text-6xl">Hospital Listening Brief</h1>
           <p className="mt-4 max-w-3xl text-lg leading-8 text-slate-700 sm:text-xl">
-            A carryable starting point for one real decision: <span className="font-medium">{listeningBrief.question}</span>
+            Use public figures to choose one question for the room: <span className="font-medium">{listeningBrief.question}</span>
           </p>
           <p className="mt-4 max-w-3xl text-sm leading-6 text-slate-600">
-            This page puts three public-data lanes beside each other without collapsing them into an access score. Use the figures to choose what to ask next, then test the picture with residents and local partners.
+            The figures stay separate because they have different denominators, methods, and limits. Use them to choose what to ask next, then test the picture with residents and local partners.
           </p>
         </header>
 
@@ -140,24 +243,29 @@ export default function ListeningBrief() {
           </div>
           <select
             id="county-select"
-            value={county.fips}
+            value={invalidFips === null ? county.fips : ''}
             onChange={(event) => selectCounty(event.target.value)}
             className="mt-4 w-full rounded-lg border border-slate-400 bg-white px-3 py-3 text-base font-semibold text-slate-900 outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-200 sm:mt-0 sm:max-w-sm"
           >
+            <option value="" disabled>Choose a county</option>
             {listeningBrief.counties.map((item) => (
               <option key={item.fips} value={item.fips}>{item.name}, {item.state} · {item.fips}</option>
             ))}
           </select>
         </section>
 
+        {invalidFips !== null ? (
+          <section role="alert" className="mt-8 rounded-2xl border border-red-300 bg-red-50 p-6 text-red-950">
+            <p className="text-xs font-bold uppercase tracking-[0.15em] text-red-700">County not available</p>
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight">Choose a county from this public example slice.</h2>
+            <p className="mt-3 max-w-2xl text-base leading-7">The county value “{invalidFips}” is not one of the pinned counties. No figures, export, or print handout were generated for it.</p>
+          </section>
+        ) : <>
         <section className="mt-8 grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
           <div className="rounded-2xl border border-[#e8c4ba] bg-[#fff2ed] p-6">
             <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#a8321b]">Start here</p>
-            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-slate-950">Ask about the journey to care.</h2>
-            <p className="mt-3 max-w-2xl text-base leading-7 text-slate-700">
-              Ask participants how they get to care on a typical week and what happens when transportation, food, or coverage gets in the way. This is a first question for a listening session, not a conclusion about this county.
-            </p>
-            <p className="mt-4 text-sm font-medium text-[#8e2a18]">First action: put this question on the agenda and invite people to describe a recent experience in their own words.</p>
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-slate-950">{guidance.localLead}</h2>
+            <p className="mt-4 text-sm font-medium text-[#8e2a18]"><strong>First action:</strong> {guidance.firstAction}</p>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-slate-950 p-6 text-white">
             <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-300">Selected place</p>
@@ -175,7 +283,7 @@ export default function ListeningBrief() {
         <section className="mt-10">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Evidence lane 1</p>
+              <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Population context</p>
               <h2 className="mt-1 text-2xl font-semibold tracking-tight">ACS context</h2>
             </div>
             <EvidenceBadge type="estimate" />
@@ -201,7 +309,7 @@ export default function ListeningBrief() {
         <section className="mt-10">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Evidence lane 2</p>
+              <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Modeled access signals</p>
               <h2 className="mt-1 text-2xl font-semibold tracking-tight">Modeled signals to explore</h2>
             </div>
             <EvidenceBadge type="modeled" />
@@ -216,7 +324,7 @@ export default function ListeningBrief() {
         <section className="mt-10">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Evidence lane 3</p>
+              <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Listed service sites</p>
               <h2 className="mt-1 text-2xl font-semibold tracking-tight">Listed care sites</h2>
             </div>
             <EvidenceBadge type="listed" />
@@ -266,12 +374,10 @@ export default function ListeningBrief() {
         </section>
 
         <section className="mt-10 rounded-2xl border border-slate-300 bg-white p-6 shadow-sm">
-          <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Carry into the room</p>
+          <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-500">Questions for the room</p>
           <h2 className="mt-1 text-2xl font-semibold tracking-tight">Questions to ask locally</h2>
           <ul className="mt-4 grid gap-3 text-base leading-7 text-slate-800 sm:grid-cols-3">
-            <li className="rounded-xl bg-slate-100 p-4">What makes getting to care difficult in {county.name} on a typical week?</li>
-            <li className="rounded-xl bg-slate-100 p-4">Which populations or neighborhoods could this county-level picture miss?</li>
-            <li className="rounded-xl bg-slate-100 p-4">What would we need to hear from residents before choosing an intervention?</li>
+            {guidance.localQuestions.map((question) => <li key={question} className="rounded-xl bg-slate-100 p-4">{question}</li>)}
           </ul>
         </section>
 
@@ -295,18 +401,21 @@ export default function ListeningBrief() {
               <div>
                 <h3 className="font-semibold text-slate-900">ACS</h3>
                 <p className="mt-1">{listeningBrief.sources.acs.label}; county grain; published survey estimates.</p>
+                <p className="mt-1">Retrieved {listeningBrief.sources.acs.retrievedOn}.</p>
                 <p className="mt-1">Variables: {Object.values(county.acs.variableCodes).join(', ')}.</p>
                 <p className="mt-2"><SourceLink href={listeningBrief.sources.acs.url}>API endpoint</SourceLink> · <SourceLink href={listeningBrief.sources.acs.snapshotUrl!}>committed snapshot</SourceLink></p>
               </div>
               <div>
                 <h3 className="font-semibold text-slate-900">CDC PLACES</h3>
                 <p className="mt-1">{listeningBrief.sources.places.label}; {listeningBrief.sources.places.year} data; county grain; crude prevalence with 95% intervals.</p>
+                <p className="mt-1">Retrieved {listeningBrief.sources.places.retrievedOn}.</p>
                 <p className="mt-1">No rankings, trends, invalid aggregation, or person-level inference.</p>
                 <p className="mt-2"><SourceLink href={listeningBrief.sources.places.landingUrl!}>dataset page</SourceLink> · <SourceLink href="https://www.cdc.gov/places/faqs/">CDC FAQ</SourceLink></p>
               </div>
               <div>
                 <h3 className="font-semibold text-slate-900">HRSA</h3>
                 <p className="mt-1">{listeningBrief.sources.hrsa.label}; {listeningBrief.sources.hrsa.release}; FIPS-assigned service-delivery site records.</p>
+                <p className="mt-1">Retrieved {listeningBrief.sources.hrsa.retrievedOn}.</p>
                 <p className="mt-1">Daily changes require a fresh download and regenerated manifest before refresh.</p>
                 <p className="mt-2"><SourceLink href={listeningBrief.sources.hrsa.url}>CSV download</SourceLink> · <SourceLink href={listeningBrief.sources.hrsa.landingUrl!}>catalog entry</SourceLink></p>
               </div>
@@ -315,7 +424,9 @@ export default function ListeningBrief() {
           </details>
         </section>
 
-        <p className="mt-8 pb-8 text-xs leading-5 text-slate-500">This is a public-data starting point for conversation. It does not represent community input, clinical advice, regulatory compliance, or a recommendation to fund a specific intervention.</p>
+        <p className="mt-8 pb-8 text-xs leading-5 text-slate-500">This is a public-data prompt for conversation. It does not represent community input, clinical advice, regulatory compliance, or a recommendation to fund a specific intervention.</p>
+        </>}
+        {invalidFips === null ? <PrintHandout county={county} guidance={guidance} /> : null}
       </div>
     </main>
   );

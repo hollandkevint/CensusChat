@@ -10,6 +10,13 @@ export const metadata: Metadata = {
   },
 };
 
-export default function ListeningBriefPage() {
-  return <ListeningBrief />;
+export default async function ListeningBriefPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ county?: string | string[] }>;
+}) {
+  const params = await searchParams;
+  const raw = params?.county;
+  const initialCountyParam = raw === undefined ? undefined : Array.isArray(raw) ? raw.join(',') : raw;
+  return <ListeningBrief initialCountyParam={initialCountyParam} />;
 }

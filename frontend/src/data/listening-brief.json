@@ -47,6 +47,38 @@
       "terms": "HRSA data usage terms; domestic-violence-shelter address components may be suppressed"
     }
   },
+  "guidance": {
+    "06037": {
+      "localLead": "CDC PLACES models food insecurity at 20.7% among adults in Los Angeles County (95% CI 17.1%–24.2%; 2023 crude prevalence). This is a modeled adult prevalence, not a count of residents.",
+      "firstAction": "Ask: “When food costs compete with care in Los Angeles County, what happens first to an appointment or prescription?”",
+      "leadMetric": "places:FOODINSECU",
+      "localQuestions": [
+        "When food costs compete with care in Los Angeles County, what happens first to an appointment or prescription?",
+        "Which neighborhoods or populations could this county estimate miss?",
+        "What would residents want the hospital to understand before choosing an intervention?"
+      ]
+    },
+    "17031": {
+      "localLead": "ACS estimates that 18.0% of occupied housing units in Cook County have no vehicle (2020–2024 5-year estimate; DP04_0058PE). This is a housing-unit measure, not a count of trips or people.",
+      "firstAction": "Ask: “Which trips to care become hardest when a household has no vehicle in Cook County?”",
+      "leadMetric": "acs:noVehiclePct",
+      "localQuestions": [
+        "Which trips to care become hardest when a household has no vehicle in Cook County?",
+        "Which neighborhoods or populations could this county estimate miss?",
+        "What would residents want the hospital to understand before choosing an intervention?"
+      ]
+    },
+    "12103": {
+      "localLead": "ACS estimates that 6.9% of occupied housing units in Pinellas County have no vehicle and 26.4% of the population is age 65+ (2020–2024 5-year estimates). CDC PLACES does not publish transportation or food-insecurity rows for this county in the pinned release, so those values remain unknown.",
+      "firstAction": "Ask: “How do older adults without a vehicle reach care in Pinellas County, and what does this county-level picture miss?”",
+      "leadMetric": "acs:noVehiclePct+age65PlusPct",
+      "localQuestions": [
+        "How do older adults without a vehicle reach care in Pinellas County, and what does this county-level picture miss?",
+        "Which neighborhoods or populations could this county estimate miss?",
+        "What would residents want the hospital to understand before choosing an intervention?"
+      ]
+    }
+  },
   "counties": [
     {
       "fips": "06037",

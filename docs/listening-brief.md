@@ -10,7 +10,7 @@ It keeps three public-data lanes separate:
 - CDC PLACES 2025 county release, 2023 data, crude modeled adult prevalence with the published 95% confidence interval.
 - HRSA Health Center Service Delivery and Look-Alike Sites, counted as listed active service-delivery site records by the file’s county FIPS.
 
-The page does not rank counties, create an access score, infer community input, or describe HRSA site counts as capacity or access. A missing PLACES row remains “Not published,” not zero.
+The page does not rank counties, create an access score, infer community input, or describe HRSA site counts as capacity or access. A missing PLACES row remains “Not published,” not zero. Print produces a dedicated one-page county handout while the interactive page keeps the full comparison and provenance detail.
 
 ## Reproduce the slice
 
@@ -19,13 +19,16 @@ The committed normalized slice is `frontend/src/data/listening-brief.json`. It c
 ```sh
 cd backend
 npm ci
+npm run check:listening-brief-parity
 npm run check:listening-brief
 npm run smoke:listening-brief-mcp
+npm run build
+npm run smoke:listening-brief-package
 ```
 
 `check:listening-brief` builds a fresh temporary DuckDB, joins ACS, PLACES, and HRSA rows by five-digit county FIPS, checks expected coverage and missingness, and emits a deterministic SHA-256 digest. It never opens or mutates `backend/data/census.duckdb`; the temporary file is removed after the check.
 
-`smoke:listening-brief-mcp` starts the existing stdio MCP server, uses an actual MCP client to list and call `get_listening_brief`, checks the source citations and evidence parity, and confirms an unknown FIPS is rejected.
+`check:listening-brief-parity` requires the frontend source and backend source copies to be byte-identical. The build copies the backend copy into `dist/mcp/data`, and `smoke:listening-brief-package` starts that compiled server from a temporary working directory with no frontend checkout, calls supported FIPS values, and confirms an unknown FIPS is rejected. `smoke:listening-brief-mcp` starts the source stdio MCP server with an actual MCP client and checks the same tool contract.
 
 For the page and browser checks:
 
@@ -36,6 +39,8 @@ NEXT_PUBLIC_SITE_URL=https://censuschat.example.com npm run build
 ```
 
 The route accepts `?county=06037`, `?county=17031`, or `?county=12103`. The page’s Copy text, Export `.txt`, and Print actions all use the same selected county and source citations.
+
+An unsupported `county` query is shown as an error with the county chooser; it does not silently fall back to Los Angeles or expose mismatched figures. The frontend build also regenerates `public/listening-brief-offline.html`, a standalone file that works from `file://` without a server, key, or network request.
 
 ## Official sources and refresh notes
 

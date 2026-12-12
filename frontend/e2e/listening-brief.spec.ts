@@ -29,4 +29,16 @@ test.describe('Hospital Listening Brief', () => {
     const overflows = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     expect(overflows).toBe(false);
   });
+
+  test('rejects an unsupported county query instead of silently showing the default', async ({ page }) => {
+    await page.goto('/listening-brief?county=99999');
+
+    await expect(page.getByRole('alert').filter({ hasText: 'County not available' })).toBeVisible();
+    await expect(page.getByText('Los Angeles County', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Print' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Export .txt' })).toHaveCount(0);
+
+    await page.goto('/listening-brief');
+    await expect(page.getByRole('heading', { name: 'Los Angeles County', exact: true })).toBeVisible();
+  });
 });

@@ -5,7 +5,7 @@
  * not accept SQL, touch the live DuckDB, rank counties, or call a remote API.
  */
 
-import { existsSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import path from 'path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
@@ -15,6 +15,12 @@ type BriefData = {
   generatedOn: string;
   question: string;
   sources: Record<string, Record<string, unknown>>;
+  guidance: Record<string, {
+    localLead: string;
+    firstAction: string;
+    leadMetric: string;
+    localQuestions: string[];
+  }>;
   counties: Array<{
     fips: string;
     name: string;
@@ -25,15 +31,10 @@ type BriefData = {
   }>;
 };
 
-const DATA_CANDIDATES = [
-  path.resolve(__dirname, '../../../frontend/src/data/listening-brief.json'),
-  path.resolve(process.cwd(), '../frontend/src/data/listening-brief.json'),
-];
+const DATA_PATH = path.join(__dirname, 'data', 'listening-brief.json');
 
 function loadBriefData(): BriefData {
-  const dataPath = DATA_CANDIDATES.find((candidate) => existsSync(candidate));
-  if (!dataPath) throw new Error('Pinned listening-brief data is unavailable');
-  return JSON.parse(readFileSync(dataPath, 'utf8')) as BriefData;
+  return JSON.parse(readFileSync(DATA_PATH, 'utf8')) as BriefData;
 }
 
 export function getListeningBriefPayload(countyFips: string): Record<string, unknown> {
@@ -42,6 +43,8 @@ export function getListeningBriefPayload(countyFips: string): Record<string, unk
   const data = loadBriefData();
   const county = data.counties.find((item) => item.fips === countyFips);
   if (!county) throw new Error('countyFips is not available in the pinned public slice');
+  const guidance = data.guidance[countyFips];
+  if (!guidance) throw new Error('countyFips has no pinned listening guidance');
 
   return {
     schemaVersion: data.schemaVersion,
@@ -52,8 +55,8 @@ export function getListeningBriefPayload(countyFips: string): Record<string, unk
       state: county.state,
     },
     question: data.question,
-    firstAction:
-      'Ask participants how they get to care on a typical week and what happens when transportation, food, or coverage gets in the way. This evidence is a prompt for listening, not proof of what residents experience.',
+    localLead: guidance.localLead,
+    firstAction: guidance.firstAction,
     evidence: {
       acs: county.acs,
       places: county.places,
@@ -66,11 +69,7 @@ export function getListeningBriefPayload(countyFips: string): Record<string, unk
       'HRSA is a count of listed service-delivery site records, not provider capacity, appointment availability, travel time, quality, or access.',
       'A missing PLACES row is not zero and is not inferred.',
     ],
-    localQuestions: [
-      `What makes getting to care difficult in ${county.name} on a typical week?`,
-      'Which populations or neighborhoods could this county-level picture miss?',
-      'What would we need to hear from residents before choosing an intervention?',
-    ],
+    localQuestions: guidance.localQuestions,
   };
 }
 

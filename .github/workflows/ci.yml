@@ -62,6 +62,9 @@ jobs:
       
       - name: Run type checking
         run: npm run typecheck
+
+      - name: Verify listening brief source parity
+        run: npm run check:listening-brief-parity
       
       - name: Run tests
         run: npm test
@@ -84,6 +87,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Smoke-test packaged listening brief MCP
+        run: npm run smoke:listening-brief-package
 
   # Validate Deploy's tag generation without pushing images or using secrets.
   deploy-workflow:

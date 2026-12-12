@@ -44,7 +44,15 @@ export interface ListeningBriefData {
     places: Source & { year: string; release: string; query: string };
     hrsa: Source & { release: string };
   };
+  guidance: Record<string, ListeningBriefGuidance>;
   counties: ListeningBriefCounty[];
+}
+
+export interface ListeningBriefGuidance {
+  localLead: string;
+  firstAction: string;
+  leadMetric: string;
+  localQuestions: string[];
 }
 
 export interface Source {
@@ -70,6 +78,20 @@ export function getListeningBrief(fips: string): ListeningBriefCounty {
   return countyByFips.get(fips) ?? countyByFips.get(listeningBrief.defaultFips)!;
 }
 
+export function isSupportedFips(fips: string): boolean {
+  return countyByFips.has(fips);
+}
+
+export function findListeningBrief(fips: string): ListeningBriefCounty | undefined {
+  return countyByFips.get(fips);
+}
+
+export function getListeningBriefGuidance(county: ListeningBriefCounty): ListeningBriefGuidance {
+  const guidance = listeningBrief.guidance[county.fips];
+  if (!guidance) throw new Error(`Missing listening-brief guidance for ${county.fips}`);
+  return guidance;
+}
+
 export function getPlacesMeasure(county: ListeningBriefCounty, measureId: string): PlacesMeasure {
   const measure = county.places.find((item) => item.measureId === measureId);
   if (!measure) throw new Error(`Missing PLACES measure ${measureId} for ${county.fips}`);
@@ -85,6 +107,7 @@ export function formatCount(value: number): string {
 }
 
 export function buildListeningBriefText(county: ListeningBriefCounty): string {
+  const guidance = getListeningBriefGuidance(county);
   const placesLines = county.places.map((measure) => {
     if (measure.status !== 'published' || measure.value === null) {
       return `- ${measure.label}: Not published in pinned PLACES release (not zero; do not infer).`;
@@ -97,9 +120,13 @@ export function buildListeningBriefText(county: ListeningBriefCounty): string {
     `${county.name}, ${county.state} · FIPS ${county.fips}`,
     `Question: ${listeningBrief.question}`,
     '',
-    'First action',
-    'Ask participants how they get to care on a typical week and what happens when transportation, food, or coverage gets in the way. This evidence is a prompt for listening, not proof of what residents experience.',
+    'Local lead',
+    guidance.localLead,
     '',
+    'Ask this first',
+    guidance.firstAction,
+    '',
+    'Published public figures',
     'ACS context (2020–2024 5-year estimates)',
     `- Population: ${formatCount(county.acs.population)}`,
     `- Age 65+: ${formatPercent(county.acs.age65PlusPct)}`,
@@ -114,11 +141,9 @@ export function buildListeningBriefText(county: ListeningBriefCounty): string {
     'This is a site-record count, not provider capacity, appointment availability, travel time, quality, or an access rate.',
     '',
     'Local questions',
-    `- What makes getting to care difficult in ${county.name} on a typical week?`,
-    '- Which populations or neighborhoods could this county-level picture miss?',
-    '- What would we need to hear from residents before choosing an intervention?',
+    ...guidance.localQuestions.map((question) => `- ${question}`),
     '',
-    `Sources: ${listeningBrief.sources.acs.url}; ${listeningBrief.sources.places.landingUrl}; ${listeningBrief.sources.hrsa.url}`,
+    `Sources (retrieved dates): ACS ${listeningBrief.sources.acs.url} (${listeningBrief.sources.acs.retrievedOn}); CDC PLACES ${listeningBrief.sources.places.landingUrl} (${listeningBrief.sources.places.retrievedOn}); HRSA ${listeningBrief.sources.hrsa.url} (${listeningBrief.sources.hrsa.retrievedOn})`,
     `Built from the pinned ${listeningBrief.schemaVersion} data slice on ${listeningBrief.generatedOn}.`,
   ].join('\n');
 }

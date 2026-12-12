@@ -48,7 +48,7 @@ type BriefData = {
   }>;
 };
 
-const DATA_PATH = path.resolve(__dirname, '../../frontend/src/data/listening-brief.json');
+const DATA_PATH = path.resolve(__dirname, '../src/mcp/data/listening-brief.json');
 const EXPECTED_MEASURES = ['ACCESS2', 'LACKTRPT', 'FOODINSECU'];
 
 function numberOrNull(value: unknown): number | null {

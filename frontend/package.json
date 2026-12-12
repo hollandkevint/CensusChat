@@ -5,13 +5,14 @@
   "description": "CensusChat frontend - Natural language interface for US Census data",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "npm run build:offline-demo && next build",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "build:counties": "node scripts/build-county-snapshot.mjs"
+    "build:counties": "node scripts/build-county-snapshot.mjs",
+    "build:offline-demo": "node scripts/build-listening-brief-offline.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.1",
