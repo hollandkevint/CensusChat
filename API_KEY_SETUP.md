@@ -79,9 +79,9 @@ CensusChat requires two API keys to function:
 
 ```bash
 # From the project root directory
-cp .env.example .env
+cp env.example .env
 cd backend
-cp .env.example .env
+cp ../env.example .env
 ```
 
 ### Step 2: Add Your API Keys to backend/.env

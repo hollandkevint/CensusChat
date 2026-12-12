@@ -5,7 +5,7 @@ version: '3.8'
 # Complete development and demo setup with all required services
 #
 # Quick Start:
-#   1. Copy .env.example to .env and fill required values
+#   1. Copy env.example to .env and fill required values
 #   2. Run: ./demo-setup.sh (one command setup)
 #
 # Manual Usage:
