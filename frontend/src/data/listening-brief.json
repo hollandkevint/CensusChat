@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "censuschat/listening-brief/v1",
+  "generatedOn": "2026-12-12",
+  "canonicalSha256": "3ea70ea3747be5431df6a4768fba973d3e1ab16147539bcedb5e4247eef0e01d",
+  "defaultFips": "06037",
+  "question": "Which access barriers should our hospital explore in its next listening session, and why?",
+  "sources": {
+    "acs": {
+      "id": "acs5-2024-profile-subject",
+      "publisher": "U.S. Census Bureau",
+      "label": "American Community Survey 2020-2024 5-year estimates",
+      "vintage": "2020-2024",
+      "grain": "county",
+      "estimateType": "survey estimate; sampling error applies",
+      "denominator": "published ACS profile/subject-table denominator for each measure",
+      "url": "https://api.census.gov/data/2024/acs/acs5",
+      "snapshotUrl": "https://github.com/hollandkevint/CensusChat/blob/main/frontend/src/data/counties.json",
+      "retrievedOn": "2026-08-30",
+      "terms": "U.S. Census Bureau API terms and attribution apply"
+    },
+    "places": {
+      "id": "swc5-untb",
+      "publisher": "Centers for Disease Control and Prevention",
+      "label": "PLACES: Local Data for Better Health, County Data, 2025 release",
+      "release": "2025",
+      "year": "2023",
+      "grain": "county",
+      "estimateType": "model-based crude prevalence estimate; 95% confidence interval",
+      "denominator": "measure-specific adult population denominator in the PLACES release",
+      "query": "year='2023' AND datavaluetypeid='CrdPrv' AND locationid in ('06037','17031','12103')",
+      "url": "https://data.cdc.gov/resource/swc5-untb.json",
+      "landingUrl": "https://data.cdc.gov/500-Cities-Places/PLACES-Local-Data-for-Better-Health-County-Data-20/swc5-untb",
+      "retrievedOn": "2026-12-12",
+      "terms": "CDC PLACES terms and use limitations apply; do not rank counties or infer trends from this slice"
+    },
+    "hrsa": {
+      "id": "hcsd-2026-12-12",
+      "publisher": "Health Resources and Services Administration, Bureau of Primary Health Care",
+      "label": "Health Center Service Delivery and Look-Alike Sites",
+      "release": "daily public download; rows dated 2026-12-12",
+      "grain": "service-delivery site record, assigned to county by HRSA FIPS",
+      "estimateType": "listed active service-delivery site record count",
+      "denominator": "none; this is a count of listed records, not a rate or capacity measure",
+      "url": "https://data.hrsa.gov/DataDownload/DD_Files/Health_Center_Service_Delivery_and_LookAlike_Sites.csv",
+      "landingUrl": "https://data.hrsa.gov/data/download?titlefilter=Health+Center+Program+Service+Delivery+and+Look%E2%80%93Alike+Sites",
+      "retrievedOn": "2026-12-12",
+      "terms": "HRSA data usage terms; domestic-violence-shelter address components may be suppressed"
+    }
+  },
+  "counties": [
+    {
+      "fips": "06037",
+      "name": "Los Angeles County",
+      "state": "California",
+      "acs": {
+        "population": 9808667,
+        "age65PlusPct": 15.2,
+        "povertyPct": 13.7,
+        "noVehiclePct": 8.9,
+        "uninsured19to64Pct": 11.5,
+        "broadbandPct": 93,
+        "variableCodes": {
+          "population": "DP05_0001E",
+          "age65PlusPct": "DP05_0024PE",
+          "povertyPct": "DP03_0128PE",
+          "noVehiclePct": "DP04_0058PE",
+          "uninsured19to64Pct": "S2701_C05_012E",
+          "broadbandPct": "DP02_0154PE"
+        }
+      },
+      "places": [
+        { "measureId": "ACCESS2", "label": "Adults 18-64 without health insurance", "value": 11.7, "low": 8.9, "high": 14.6, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" },
+        { "measureId": "LACKTRPT", "label": "Adults reporting unreliable transportation", "value": 10.1, "low": 8.5, "high": 11.6, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" },
+        { "measureId": "FOODINSECU", "label": "Adults reporting food insecurity", "value": 20.7, "low": 17.1, "high": 24.2, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" }
+      ],
+      "hrsa": { "activeSiteRecords": 829, "sourceRowCount": 829, "recordDate": "12/12/2026", "status": "published" }
+    },
+    {
+      "fips": "17031",
+      "name": "Cook County",
+      "state": "Illinois",
+      "acs": {
+        "population": 5182090,
+        "age65PlusPct": 16,
+        "povertyPct": 13.5,
+        "noVehiclePct": 18,
+        "uninsured19to64Pct": 12.6,
+        "broadbandPct": 90.6,
+        "variableCodes": {
+          "population": "DP05_0001E",
+          "age65PlusPct": "DP05_0024PE",
+          "povertyPct": "DP03_0128PE",
+          "noVehiclePct": "DP04_0058PE",
+          "uninsured19to64Pct": "S2701_C05_012E",
+          "broadbandPct": "DP02_0154PE"
+        }
+      },
+      "places": [
+        { "measureId": "ACCESS2", "label": "Adults 18-64 without health insurance", "value": 11.8, "low": 9.6, "high": 14.5, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" },
+        { "measureId": "LACKTRPT", "label": "Adults reporting unreliable transportation", "value": 9.1, "low": 7.8, "high": 10.5, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" },
+        { "measureId": "FOODINSECU", "label": "Adults reporting food insecurity", "value": 19.6, "low": 16.6, "high": 23, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" }
+      ],
+      "hrsa": { "activeSiteRecords": 249, "sourceRowCount": 249, "recordDate": "12/12/2026", "status": "published" }
+    },
+    {
+      "fips": "12103",
+      "name": "Pinellas County",
+      "state": "Florida",
+      "acs": {
+        "population": 963481,
+        "age65PlusPct": 26.4,
+        "povertyPct": 11.5,
+        "noVehiclePct": 6.9,
+        "uninsured19to64Pct": 15.8,
+        "broadbandPct": 90.5,
+        "variableCodes": {
+          "population": "DP05_0001E",
+          "age65PlusPct": "DP05_0024PE",
+          "povertyPct": "DP03_0128PE",
+          "noVehiclePct": "DP04_0058PE",
+          "uninsured19to64Pct": "S2701_C05_012E",
+          "broadbandPct": "DP02_0154PE"
+        }
+      },
+      "places": [
+        { "measureId": "ACCESS2", "label": "Adults 18-64 without health insurance", "value": 11.5, "low": 9.2, "high": 14.4, "unit": "%", "dataValueType": "Crude prevalence", "status": "published" },
+        { "measureId": "LACKTRPT", "label": "Adults reporting unreliable transportation", "value": null, "low": null, "high": null, "unit": "%", "dataValueType": "Crude prevalence", "status": "not-published", "suppressionNote": "No row was returned for this county and measure in the pinned PLACES release; this is not zero and should not be inferred." },
+        { "measureId": "FOODINSECU", "label": "Adults reporting food insecurity", "value": null, "low": null, "high": null, "unit": "%", "dataValueType": "Crude prevalence", "status": "not-published", "suppressionNote": "No row was returned for this county and measure in the pinned PLACES release; this is not zero and should not be inferred." }
+      ],
+      "hrsa": { "activeSiteRecords": 36, "sourceRowCount": 36, "recordDate": "12/12/2026", "status": "published" }
+    }
+  ]
+}

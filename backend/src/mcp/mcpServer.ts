@@ -18,6 +18,7 @@ import { getDuckDBPool } from '../utils/duckdbPool';
 import { getSQLValidator } from '../validation/sqlValidator';
 import { CENSUS_SCHEMA } from '../validation/sqlSecurityPolicies';
 import { registerDocumentTools } from './documentTools';
+import { registerListeningBriefTool } from './listeningBriefTool';
 import { getAuditLogger } from '../utils/auditLogger';
 
 /**
@@ -556,6 +557,9 @@ export function createMcpServer(sessionId: string): McpServer {
 
   // Register document generation tools (Excel, CSV, PDF)
   registerDocumentTools(server);
+
+  // Register the narrow, read-only public listening brief separately from SQL.
+  registerListeningBriefTool(server);
 
   return server;
 }
