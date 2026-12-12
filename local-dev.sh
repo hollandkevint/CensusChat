@@ -139,8 +139,8 @@ check_env_file() {
     print_info "Checking environment configuration..."
     
     if [ ! -f ".env" ]; then
-        print_warning ".env file not found. Creating from .env.example..."
-        cp .env.example .env
+        print_warning ".env file not found. Creating from env.example..."
+        cp env.example .env
         
         # Generate JWT secret if openssl is available
         if command -v openssl &> /dev/null; then

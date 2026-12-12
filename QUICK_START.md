@@ -120,7 +120,7 @@ npm run dev
 
 ```bash
 # Copy example environment
-cp .env.example .env
+cp env.example .env
 
 # Edit .env with your values (JWT_SECRET is required)
 # Other values have sensible defaults
