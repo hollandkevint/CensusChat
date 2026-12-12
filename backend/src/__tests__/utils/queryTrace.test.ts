@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import {
   estimateCostUsd,
+  fingerprintText,
   outcomeForStatus,
   recordQueryTrace,
   summarizeTraces,
@@ -18,6 +19,7 @@ describe('query trace', () => {
     traceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'query-trace-'));
     process.env.QUERY_TRACE_DIR = traceDir;
     delete process.env.QUERY_TRACE_INCLUDE_QUESTION;
+    delete process.env.QUERY_TRACE_INCLUDE_SQL;
     delete process.env.QUERY_TRACE_MAX_TEXT_CHARS;
     delete process.env.QUERY_TRACE_MAX_BYTES;
     delete process.env.QUERY_TRACE_RETENTION_DAYS;
@@ -26,6 +28,7 @@ describe('query trace', () => {
   afterEach(() => {
     delete process.env.QUERY_TRACE_DIR;
     delete process.env.QUERY_TRACE_INCLUDE_QUESTION;
+    delete process.env.QUERY_TRACE_INCLUDE_SQL;
     delete process.env.QUERY_TRACE_MAX_TEXT_CHARS;
     delete process.env.QUERY_TRACE_MAX_BYTES;
     delete process.env.QUERY_TRACE_RETENTION_DAYS;
@@ -48,6 +51,7 @@ describe('query trace', () => {
 
   it('omits raw questions by default and bounds opt-in question retention', () => {
     const question = 'A'.repeat(100);
+    const sql = 'SELECT * FROM county_data WHERE county_name = \'SQL-CANARY\'';
     const base: QueryTrace = {
       traceId: 't',
       timestamp: new Date().toISOString(),
@@ -56,6 +60,7 @@ describe('query trace', () => {
       httpStatus: 200,
       latencyMs: 1,
       costUsd: 0,
+      executedSql: sql,
     };
 
     recordQueryTrace(base);
@@ -64,8 +69,11 @@ describe('query trace', () => {
     ) as QueryTrace;
     expect(defaultTrace).not.toHaveProperty('question');
     expect(defaultTrace.questionLength).toBe(question.length);
+    expect(defaultTrace).not.toHaveProperty('executedSql');
+    expect(defaultTrace.executedSqlFingerprint).toBe(fingerprintText(sql));
 
     process.env.QUERY_TRACE_INCLUDE_QUESTION = 'true';
+    process.env.QUERY_TRACE_INCLUDE_SQL = 'true';
     process.env.QUERY_TRACE_MAX_TEXT_CHARS = '12';
     recordQueryTrace({ ...base, traceId: 't2' });
     const traces = fs
@@ -75,6 +83,8 @@ describe('query trace', () => {
       .map((line) => JSON.parse(line) as QueryTrace);
     expect(traces[1].question).toBe('A'.repeat(12));
     expect(traces[1].questionTruncated).toBe(true);
+    expect(traces[1].executedSql).toBe(sql.slice(0, 12));
+    expect(traces[1].executedSqlTruncated).toBe(true);
   });
 
   it('rotates the active trace and prunes entries outside the retention window', () => {

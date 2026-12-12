@@ -6,7 +6,14 @@ import { getVintageLabelForQuery, tablesReferencedBy } from '../utils/dataVintag
 import { QueryReceipt } from '../models/query.models';
 import { HealthcareMeasure, measuresUsed } from '../measures/healthcareMeasures';
 import { randomUUID } from 'crypto';
-import { ModelUsage, addUsage, estimateCostUsd, outcomeForStatus, recordQueryTrace } from '../utils/queryTrace';
+import {
+  ModelUsage,
+  addUsage,
+  estimateCostUsd,
+  fingerprintText,
+  outcomeForStatus,
+  recordQueryTrace,
+} from '../utils/queryTrace';
 import { getDuckDBPool } from '../utils/duckdbPool';
 import { mapStateAbbreviationsInQuery } from '../utils/stateMapper';
 import { getCensusChat_MCPClient } from '../mcp/mcpClient';
@@ -97,6 +104,43 @@ const REPHRASE_HINTS = [
 // a process can change the flag between requests without a stale module copy.
 const useAgentSdk = (): boolean => process.env.USE_AGENT_SDK === 'true';
 
+function textLogFields(value: unknown, prefix: string): Record<string, unknown> {
+  if (typeof value !== 'string') return { [`${prefix}Type`]: typeof value };
+  return {
+    [`${prefix}Length`]: value.length,
+    [`${prefix}Fingerprint`]: fingerprintText(value),
+  };
+}
+
+function sqlLogFields(sql: unknown): Record<string, unknown> {
+  return {
+    hasSql: typeof sql === 'string' && sql.trim().length > 0,
+    ...textLogFields(sql, 'sql'),
+  };
+}
+
+function analysisLogFields(analysis: {
+  analysis?: { intent?: unknown; outputFormat?: unknown; confidence?: unknown };
+  sqlQuery?: unknown;
+  interpretations?: unknown;
+  usage?: unknown;
+}): Record<string, unknown> {
+  return {
+    ...sqlLogFields(analysis.sqlQuery),
+    interpretationCount: Array.isArray(analysis.interpretations) ? analysis.interpretations.length : 0,
+    intent: analysis.analysis?.intent,
+    outputFormat: analysis.analysis?.outputFormat,
+    confidence: analysis.analysis?.confidence,
+    hasUsage: Boolean(analysis.usage),
+  };
+}
+
+function errorLogFields(error: unknown): Record<string, unknown> {
+  return {
+    errorName: error instanceof Error ? error.name : typeof error,
+  };
+}
+
 // POST /api/v1/queries
 router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
   const startTime = Date.now();
@@ -104,6 +148,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
   const traced: { usage?: ModelUsage; receipt?: QueryReceipt } = {};
   let timeoutHandle: NodeJS.Timeout | undefined;
   let onRequestAborted: (() => void) | undefined;
+  let onResponseClosed: (() => void) | undefined;
   let traceRecorded = false;
   const recordFinishedTrace = (statusCode: number) => {
     if (traceRecorded) return;
@@ -125,14 +170,17 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
   };
   res.on('finish', () => recordFinishedTrace(res.statusCode));
   res.on('close', () => {
-    if (req.aborted) recordFinishedTrace(499);
+    if (!res.writableFinished) {
+      onResponseClosed?.();
+      recordFinishedTrace(499);
+    }
   });
   console.log('🔍 Query route started, processing request...');
 
   try {
     console.log('📦 Parsing request body...');
     const { query } = req.body;
-    console.log('📦 Request body parsed successfully, query:', query);
+    console.log('📦 Request body parsed successfully:', textLogFields(query, 'query'));
 
     console.log('🔍 Starting input validation...');
     // Validate input
@@ -157,10 +205,15 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
     const requestCancelled = new Promise<never>((_, reject) => {
       rejectRequestCancellation = reject;
     });
-    onRequestAborted = () => {
+    const cancelRequest = () => {
+      if (abortController.signal.aborted) return;
       const cancellation = new RequestCancelledError();
-      if (!abortController.signal.aborted) abortController.abort(cancellation);
+      abortController.abort(cancellation);
       rejectRequestCancellation?.(cancellation);
+    };
+    onRequestAborted = cancelRequest;
+    onResponseClosed = () => {
+      if (!res.writableFinished) cancelRequest();
     };
     req.once('aborted', onRequestAborted);
     if (req.aborted) onRequestAborted();
@@ -174,7 +227,11 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
         // Step 0: Map state abbreviations to full names (CA → California)
         const preprocessedQuery = mapStateAbbreviationsInQuery(query);
-        console.log(`📝 Preprocessed query: "${preprocessedQuery}"`);
+        console.log('📝 Query preprocessed:', {
+          ...textLogFields(query, 'query'),
+          ...textLogFields(preprocessedQuery, 'preprocessedQuery'),
+          changed: preprocessedQuery !== query,
+        });
 
         // Agent SDK path (opt-in via feature flag)
         if (useAgentSdk()) {
@@ -212,8 +269,8 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               };
             }
             console.warn(
-              'AgentSdkService comparison did not provide a receipt, using the standard flow:',
-              agentResult.error
+              'AgentSdkService comparison did not provide a receipt; using standard flow',
+              { success: agentResult.success, hasData: Boolean(agentResult.data) }
             );
           }
 
@@ -232,7 +289,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
           const message = analysisError instanceof Error ? analysisError.message : 'Unknown error';
           throw new ModelUnavailableError(message);
         }
-        console.log('✅ MCP analysis complete:', analysis);
+        console.log('✅ MCP analysis complete:', analysisLogFields(analysis));
         traced.usage = analysis.usage;
 
         // An ambiguous question gets the readings back, not a guess.
@@ -283,7 +340,11 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             if (!mcpResult.validationErrors?.length) {
               throw new DataUnavailableError(mcpResult.error || 'Unknown error');
             }
-            console.error('❌ MCP validation failed:', mcpResult.validationErrors);
+            console.error('❌ MCP validation failed:', {
+              ...sqlLogFields(sqlQuery),
+              errorCount: mcpResult.validationErrors.length,
+              attempt: attempts,
+            });
             const problems: string[] = mcpResult.validationErrors.map(
               (e: { message?: string }) => e.message || String(e)
             );
@@ -302,7 +363,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
               throwIfAborted(signal);
             } catch (repairError) {
               if (signal.aborted) throw abortReason(signal);
-              console.warn('⚠️ SQL repair failed:', repairError);
+              console.warn('⚠️ SQL repair failed:', errorLogFields(repairError));
               throw new ModelUnavailableError(
                 repairError instanceof Error ? repairError.message : 'SQL repair failed'
               );
@@ -310,7 +371,10 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
             traced.usage = addUsage(traced.usage, repaired?.usage);
             const next = repaired?.sqlQuery?.trim();
             if (!next) throw refuse();
-            console.log('🔁 Retrying with repaired SQL');
+            console.log('🔁 Retrying with repaired SQL:', {
+              attempt: attempts,
+              ...sqlLogFields(next),
+            });
             sqlQuery = next;
           }
 
@@ -353,7 +417,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
 
           console.log('✅ MCP validation passed, query executed successfully');
           console.log(`   Rows returned: ${totalRecords}`);
-          console.log(`   Sanitized SQL: ${mcpResult.result.metadata.sanitizedSQL?.substring(0, 100)}...`);
+          console.log('   SQL metadata:', sqlLogFields(mcpResult.result.metadata.sanitizedSQL || sqlQuery));
 
         } catch (duckDbError) {
           // Never substitute sample rows for real data. A failed lookup is
@@ -436,6 +500,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
     }
 
     if (error instanceof RequestCancelledError) {
+      recordFinishedTrace(499);
       // The client has already gone away when `aborted` fires; do not try to
       // write a 499 onto a destroyed socket. The trace still records the
       // cancellation through the request's final status when available.
@@ -489,7 +554,7 @@ router.post('/', queryRateLimit, censusApiUserRateLimit, async (req, res) => {
     }
 
     // Handle other errors with fallback
-    console.error('Query processing error:', error);
+    console.error('Query processing error:', errorLogFields(error));
 
     // Try to provide helpful fallback even for unexpected errors
     const errorType = FallbackService.determineErrorType(error instanceof Error ? error : new Error(String(error)));

@@ -5,7 +5,9 @@
  *
  * Records are appended as JSON lines to `<QUERY_TRACE_DIR or ./logs>/query-trace.jsonl`.
  * Set QUERY_TRACE=off to disable. Under NODE_ENV=test nothing is written
- * unless QUERY_TRACE_DIR is set.
+ * unless QUERY_TRACE_DIR is set. QUERY_TRACE_INCLUDE_QUESTION and
+ * QUERY_TRACE_INCLUDE_SQL enable bounded previews for local debugging only;
+ * fingerprints and lengths remain available without those flags.
  */
 import {
   appendFileSync,
@@ -16,7 +18,7 @@ import {
   statSync,
   unlinkSync,
 } from 'fs';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 
 export interface ModelUsage {
@@ -44,6 +46,7 @@ export interface QueryTrace {
   question?: string;
   /** Length of the original question, retained without its contents. */
   questionLength?: number;
+  questionFingerprint?: string;
   questionTruncated?: boolean;
   outcome: TraceOutcome;
   httpStatus: number;
@@ -52,6 +55,8 @@ export interface QueryTrace {
   /** Null when the model's price is not in PRICES_PER_MTOK; never guessed. */
   costUsd: number | null;
   executedSql?: string;
+  executedSqlFingerprint?: string;
+  executedSqlTruncated?: boolean;
   rowCount?: number;
   vintage?: string | null;
   measures?: string[];
@@ -120,6 +125,11 @@ const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_TEXT_CHARS = 256;
 const TRACE_FILE_NAME = 'query-trace.jsonl';
 
+/** Stable correlation without retaining the original text. */
+export function fingerprintText(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
 function positiveNumberEnv(name: string, fallback: number): number {
   const parsed = Number(process.env[name]);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -141,9 +151,12 @@ function sanitizedTrace(trace: QueryTrace): QueryTrace {
   const copy: QueryTrace = { ...trace };
   delete copy.question;
   delete copy.questionTruncated;
+  delete copy.executedSql;
+  delete copy.executedSqlTruncated;
 
   if (typeof question === 'string') {
     copy.questionLength = question.length;
+    copy.questionFingerprint = fingerprintText(question);
     if (process.env.QUERY_TRACE_INCLUDE_QUESTION === 'true') {
       const bounded = boundedText(question);
       copy.question = bounded.value;
@@ -151,8 +164,13 @@ function sanitizedTrace(trace: QueryTrace): QueryTrace {
     }
   }
 
-  if (typeof copy.executedSql === 'string') {
-    copy.executedSql = boundedText(copy.executedSql).value;
+  if (typeof trace.executedSql === 'string') {
+    copy.executedSqlFingerprint = fingerprintText(trace.executedSql);
+    if (process.env.QUERY_TRACE_INCLUDE_SQL === 'true') {
+      const bounded = boundedText(trace.executedSql);
+      copy.executedSql = bounded.value;
+      copy.executedSqlTruncated = bounded.truncated;
+    }
   }
 
   return copy;

@@ -61,6 +61,7 @@ jest.mock('../../utils/auditLogger', () => ({
 }));
 
 import request from 'supertest';
+import http from 'http';
 
 // Load the app lazily (after the mock-prefixed vars above are initialized) to
 // avoid a temporal-dead-zone reference inside the factory mocks.
@@ -83,6 +84,16 @@ function analysisFor(locations: string[], state?: string) {
       "SELECT county_name, state_name, population FROM county_data LIMIT 50",
     explanation: 'test',
   };
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const startedAt = Date.now();
+  while (!condition()) {
+    if (Date.now() - startedAt >= timeoutMs) {
+      throw new Error('Timed out waiting for synthetic request state');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 describe('Query Routes - MCP Integration', () => {
@@ -413,7 +424,8 @@ describe('Query Routes - MCP Integration', () => {
       expect(trace.outcome).toBe('answered');
       expect(trace.usage.outputTokens).toBe(500);
       expect(trace.costUsd).toBeCloseTo(0.014, 6);
-      expect(trace.executedSql).toContain('county_data');
+      expect(trace).not.toHaveProperty('executedSql');
+      expect(trace.executedSqlFingerprint).toBeDefined();
       expect(trace.rowCount).toBe(1);
     });
 
@@ -435,7 +447,118 @@ describe('Query Routes - MCP Integration', () => {
       expect(trace).not.toHaveProperty('question');
       expect(trace.questionLength).toBe(question.length);
     });
+
+    it('keeps canary question and SQL literals out of logs and traces while preserving the receipt', async () => {
+      const question = 'QUERY-CANARY-RAW-USER-TEXT';
+      const sql = "SELECT county_name FROM county_data WHERE county_name = 'SQL-CANARY-LITERAL'";
+      mockAnalyzeQuery.mockResolvedValueOnce({ ...analysisFor(['Florida']), sqlQuery: sql });
+      mockMcpExecuteQuery.mockResolvedValueOnce({
+        success: true,
+        result: {
+          data: [{ county_name: 'SQL-CANARY-LITERAL' }],
+          metadata: { rowCount: 1, sanitizedSQL: sql },
+        },
+      });
+
+      const output: unknown[][] = [];
+      const logSpy = jest.spyOn(console, 'log').mockImplementation((...args) => output.push(args));
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation((...args) => output.push(args));
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation((...args) => output.push(args));
+
+      try {
+        const response = await request(app).post('/api/v1/queries').send({ query: question }).expect(200);
+        await new Promise((r) => setImmediate(r));
+
+        expect(response.body.metadata.receipt.executedSql).toBe(sql);
+        expect(output.flat().map(String).join('\n')).not.toContain(question);
+        expect(output.flat().map(String).join('\n')).not.toContain(sql);
+
+        const [trace] = traces();
+        expect(trace).not.toHaveProperty('question');
+        expect(trace).not.toHaveProperty('executedSql');
+        expect(trace.questionFingerprint).toBeDefined();
+        expect(trace.executedSqlFingerprint).toBeDefined();
+      } finally {
+        logSpy.mockRestore();
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+    });
   });
+
+  describe('request disconnect cancellation', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    let dir: string;
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'disconnect-trace-'));
+      process.env.QUERY_TRACE_DIR = dir;
+    });
+
+    afterEach(() => {
+      delete process.env.QUERY_TRACE_DIR;
+    });
+
+    it('aborts an in-flight query after a complete-body client disconnect and records one 499 trace', async () => {
+      let upstreamSignal: AbortSignal | undefined;
+      let upstreamStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        upstreamStarted = resolve;
+      });
+
+      mockAnalyzeQuery.mockImplementationOnce((_query: string, signal?: AbortSignal) => {
+        upstreamSignal = signal;
+        upstreamStarted();
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      });
+
+      const server = await new Promise<http.Server>((resolve) => {
+        const listeningServer = app.listen(0, () => resolve(listeningServer));
+      });
+
+      try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Test server did not expose a port');
+        const body = JSON.stringify({ query: 'disconnect canary query' });
+        const client = http.request({
+          host: '127.0.0.1',
+          port: address.port,
+          path: '/api/v1/queries',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+          },
+        });
+        client.on('error', () => undefined);
+        client.end(body);
+
+        await started;
+        client.destroy();
+        await waitFor(() => Boolean(upstreamSignal?.aborted));
+        await waitFor(() => fs.existsSync(path.join(dir, 'query-trace.jsonl')));
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const traceLines = fs
+          .readFileSync(path.join(dir, 'query-trace.jsonl'), 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line: string) => JSON.parse(line));
+        expect(traceLines).toHaveLength(1);
+        expect(traceLines[0]).toEqual(expect.objectContaining({ httpStatus: 499, outcome: 'cancelled' }));
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+    });
+  });
+
   describe('Repair once, then clarify', () => {
     const rejected = {
       success: false,
