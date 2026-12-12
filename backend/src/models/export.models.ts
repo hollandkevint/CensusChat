@@ -89,8 +89,9 @@ export interface QueryResultForExport {
     queryTime: number;
     totalRecords: number;
     dataSource: string;
-    confidenceLevel: number;
-    marginOfError: number;
+    /** Only set when a real statistic backs it; never a placeholder. */
+    confidenceLevel?: number;
+    marginOfError?: number;
     queryText: string;
     executedAt: string;
     geographyLevel?: string;

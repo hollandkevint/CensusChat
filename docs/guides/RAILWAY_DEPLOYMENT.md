@@ -350,7 +350,7 @@ Railway auto-scales resources based on usage:
 
 **Never commit to GitHub:**
 - ✅ All secrets in Railway Variables
-- ✅ Use `.env.example` templates only
+- ✅ Use `env.example` templates only
 - ✅ Rotate secrets quarterly
 
 **Production Secrets Checklist:**

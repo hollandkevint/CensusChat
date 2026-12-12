@@ -9,8 +9,10 @@
  * - MCP server integration via HTTP transport
  */
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { CLAUDE_MODEL } from "../services/claudeClient";
 import { getMcpConfig, CENSUS_TOOLS, McpServersConfig } from "./mcpConfig";
 import { getSessionManager } from "./sessionManager";
+import { QueryReceipt } from "../models/query.models";
 
 /**
  * Options for Agent SDK queries
@@ -21,7 +23,9 @@ export interface AgentSdkOptions {
   maxTurns?: number;
   systemPrompt?: string;
   resume?: string; // Session ID for continuation
-  permissionMode?: "default" | "acceptEdits" | "bypassPermissions";
+  permissionMode?: "default" | "dontAsk";
+  /** Abort the CLI process when the HTTP request deadline or client closes. */
+  abortController?: AbortController;
 }
 
 /**
@@ -100,13 +104,18 @@ export async function queryWithAgentSdk(
     for await (const message of query({
       prompt,
       options: {
-        model: options.model || "claude-sonnet-4-20250514",
+        model: options.model || CLAUDE_MODEL,
         maxThinkingTokens: options.maxThinkingTokens,
         maxTurns: options.maxTurns || 20,
         resume: options.resume,
         mcpServers,
         allowedTools,
-        permissionMode: options.permissionMode || "acceptEdits",
+        // Least privilege: no built-in file, shell, or web tools. The agent
+        // reaches data only through the CensusChat MCP tools, and any tool
+        // outside the allowlist is denied without prompting.
+        tools: [],
+        permissionMode: options.permissionMode || "dontAsk",
+        abortController: options.abortController,
       },
     })) {
       // Track all messages for debugging
@@ -164,6 +173,8 @@ export async function queryWithAgentSdk(
  */
 export interface ComparisonResponse {
   success: boolean;
+  /** Optional until the adapter can expose the SQL and data metadata it ran. */
+  receipt?: QueryReceipt;
   comparison: {
     regions: Array<{
       region_name: string;
@@ -282,7 +293,7 @@ export class AgentSdkService {
   private sessionManager = getSessionManager();
 
   constructor(options?: { model?: string; systemPrompt?: string; userId?: string }) {
-    this.model = options?.model || "claude-sonnet-4-20250514";
+    this.model = options?.model || CLAUDE_MODEL;
     this.systemPrompt = options?.systemPrompt;
     this.userId = options?.userId || `anonymous-${Date.now()}`;
   }
@@ -337,8 +348,11 @@ export class AgentSdkService {
    *
    * Extracts regions from prompt and queries them in parallel using Promise.all
    */
-  async queryComparison(prompt: string): Promise<{ success: boolean; data?: ComparisonResponse; error?: string }> {
-    const result = await queryComparisonParallel(prompt);
+  async queryComparison(
+    prompt: string,
+    options: AgentSdkOptions = {}
+  ): Promise<{ success: boolean; data?: ComparisonResponse; error?: string }> {
+    const result = await queryComparisonParallel(prompt, options);
 
     // Track session for follow-up queries
     if (result.success) {

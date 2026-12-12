@@ -88,7 +88,7 @@ check_node() {
     print_success "Node.js $NODE_VERSION is installed"
 }
 
-# Create .env file from .env.example if it doesn't exist
+# Create .env file from env.example if it doesn't exist
 setup_env() {
     print_info "Setting up environment configuration..."
 
@@ -97,12 +97,12 @@ setup_env() {
         return
     fi
 
-    if [ ! -f .env.example ]; then
-        print_error ".env.example not found. Cannot create .env file."
+    if [ ! -f env.example ]; then
+        print_error "env.example not found. Cannot create .env file."
         exit 1
     fi
 
-    cp .env.example .env
+    cp env.example .env
 
     # Generate a secure JWT secret
     if command -v openssl &> /dev/null; then
@@ -125,7 +125,7 @@ setup_env() {
         sed -i "s|POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=dev_postgres_password_2024|g" .env
     fi
 
-    print_success ".env file created from .env.example"
+    print_success ".env file created from env.example"
     print_info "You can edit .env to add your Census API key and Anthropic API key later"
 }
 

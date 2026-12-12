@@ -42,7 +42,7 @@ print_header "🔍 Checking Prerequisites"
 
 if [ ! -f ".env" ]; then
     print_error ".env file not found in backend directory"
-    print_info "Please copy .env.example to .env and configure your Census API key"
+    print_info "Please copy ../env.example to .env and configure your Census API key"
     exit 1
 fi
 

@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ideation: CensusChat and the FDE agent playbook</title>
+<style>
+:root{--bg:#fbfaf7;--fg:#1d1d1b;--muted:#5d5b55;--card:#ffffff;--line:#e2dfd6;--chip:#eef1ec;--chipfg:#2f4a33;--warn:#fbefe6;--warnfg:#7a3d12;--accent:#2f5d8a}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe6;--muted:#a9a69d;--card:#1f1f1d;--line:#34332f;--chip:#243026;--chipfg:#cfe3d1;--warn:#3a2a1d;--warnfg:#f3cfae;--accent:#8db4dc}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2rem 1rem 4rem}
+h1{font-size:1.9rem;line-height:1.2;margin:.2rem 0 .4rem}
+h2{font-size:1.35rem;margin:2.6rem 0 .8rem;padding-bottom:.3rem;border-bottom:1px solid var(--line)}
+h3{font-size:1.1rem;margin:0 0 .5rem}
+.focus{color:var(--muted)}
+details.meta{margin:1rem 0;color:var(--muted);font-size:.9rem}
+dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:.2rem 1rem;margin:.5rem 0}
+dl.kv dt{font-weight:600}
+dl.kv dd{margin:0}
+article.idea{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1.1rem 1.2rem;margin:1.2rem 0}
+.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:.2rem 0 .8rem}
+.chip{background:var(--chip);color:var(--chipfg);border-radius:999px;padding:.1rem .65rem;font-size:.8rem}
+.callout{background:var(--warn);color:var(--warnfg);border-radius:8px;padding:.7rem .9rem;margin:1rem 0;font-size:.95rem}
+article.idea dl dt{font-weight:600;margin-top:.6rem}
+article.idea dl dd{margin:0}
+code{font:.88em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--chip);color:var(--fg);padding:0 .25em;border-radius:4px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{border-bottom:1px solid var(--line);text-align:left;padding:.45rem .5rem;vertical-align:top}
+ul.jump{columns:1;padding-left:1.2rem}
+svg text{fill:var(--fg);font:13px -apple-system,Helvetica,Arial,sans-serif}
+svg .box{fill:var(--card);stroke:var(--muted)}
+svg .bad{fill:var(--warn);stroke:var(--warnfg)}
+svg .good{fill:var(--chip);stroke:var(--chipfg)}
+svg .arrow{stroke:var(--muted);stroke-width:1.5;fill:none;marker-end:url(#ah)}
+footer.composition-signal{margin-top:3rem;color:var(--muted);font-size:.85rem;border-top:1px solid var(--line);padding-top:1rem}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Ideation: CensusChat and the FDE agent playbook</h1>
+<p><time datetime="2026-12-08">2026-12-08</time></p>
+<p class="focus">Focus: CensusChat improvements grounded in Anthropic's article “How Anthropic's engineers turn ideas into AI agents”, building on release v0.3.0 (PR #70).</p>
+</header>
+<details class="meta"><summary>Document metadata</summary>
+<dl class="kv"><dt>date</dt><dd>2026-12-08</dd><dt>topic</dt><dd>agent-playbook-improvements</dd><dt>mode</dt><dd>repo-grounded</dd></dl>
+</details>
+
+<section id="grounding-context">
+<h2>Grounding Context</h2>
+<h3>Codebase Context</h3>
+<ul>
+<li><code>analyzeQuery</code> (<code>backend/src/services/anthropicService.ts</code>) makes one structured-output call that returns intent, entities and SQL. The model never sees the rows its SQL returns, and it never retries.</li>
+<li><code>backend/src/routes/query.routes.ts</code> (~236-260) replaces missing or “invalid” model SQL with a generic <code>county_data</code> lookup. The state value is string-interpolated into the SQL, and regex rewrites patch table and column names. The user gets an answer to a different question.</li>
+<li><code>backend/src/modules/healthcare_analytics/index.ts</code> returned hardcoded Miami-Dade, Broward and Palm Beach rows for any query. PR #71 now removes them.</li>
+<li><code>FallbackStrategy.MOCK_DATA</code> in <code>fallbackService.ts</code> is dead in production. Only <code>getSuggestions</code> is called from the route.</li>
+<li>Healthcare measures live as prompt prose (<code>anthropicService.ts:98-100</code>). One example is “Medicare eligible = age_65_plus”, which carries no caveat that a 65+ count is not enrollment.</li>
+<li>Evals: <code>golden-dataset.json</code> has 20 cases with a <code>priority</code> field, plus a separate LLM judge (“Jev”). <code>ci.yml</code> runs lint, typecheck, test and build. It runs no eval step.</li>
+<li>Observability is console logs plus <code>logs/sql-audit.log</code>. There is no per-query trace, cost or latency record, and no user feedback signal.</li>
+<li>The frontend shows errors, freshness and export. It shows no SQL, no provenance and no tool trace.</li>
+</ul>
+<h3>External Context</h3>
+<p>Primary source: Anthropic's forward-deployed-engineering (FDE) playbook, 5 phases and 13 steps. Its thesis: “the build itself is rarely the long pole”. The parts that bear on this repo:</p>
+<ul>
+<li>Write acceptance criteria before the build, with a short tiered list of critical errors. “The agreed bar is a gate for go-live, not a ceiling.”</li>
+<li>Build evals from golden snapshots of production data, with a held-out set and graders weighted by how costly each error is. Every expert correction becomes a new case.</li>
+<li>Run shadow mode, keep a rollback trigger, and run a regression eval on every change, including model upgrades.</li>
+</ul>
+<p>Supporting sources:</p>
+<ul>
+<li>dbt Labs (vendor, April 2026): a semantic layer scored 98.2% and raw SQL scored 90.0% on the same tables.</li>
+<li>A practitioner rule: provenance shows where an answer came from, and an eval shows whether it was right. Policy failures should be hard failures, not averaged into a score.</li>
+<li>I found no standard way of showing SQL provenance to end users, and no eval suite that scores clarifying questions.</li>
+</ul>
+</section>
+
+<section id="topic-axes">
+<h2>Topic Axes</h2>
+<ol>
+<li>Answer honesty and provenance</li>
+<li>Query reasoning loop</li>
+<li>Evals and acceptance gate</li>
+<li>Operating and sustaining</li>
+<li>Domain measures</li>
+</ol>
+</section>
+
+<section id="ranked-ideas">
+<h2>Ranked Ideas</h2>
+<ul class="jump">
+<li><a href="#i1">I1. Refuse instead of substituting, and attach a receipt to every answer</a></li>
+<li><a href="#i2">I2. Acceptance gate in CI with hard-fail critical errors</a></li>
+<li><a href="#i3">I3. One registry for healthcare measures, caveats included</a></li>
+<li><a href="#i4">I4. Bounded execute-observe-retry, then clarify</a></li>
+<li><a href="#i5">I5. Per-query trace with tokens, cost and latency</a></li>
+</ul>
+
+<article class="idea" id="i1">
+<h3>I1. Refuse instead of substituting, and attach a receipt to every answer</h3>
+<div class="chips"><span class="chip">Axis: Answer honesty and provenance</span><span class="chip">Confidence 85%</span><span class="chip">Complexity Medium</span></div>
+<dl>
+<dt>Description</dt>
+<dd>Delete the generic county fallback and the regex table rewrites in <code>query.routes.ts</code>. When the model's SQL is missing or the validator rejects it, return a typed “cannot answer as asked” result with <code>how_to_fix</code> suggestions. Every successful answer carries a receipt: the SQL that ran, the source table, the data vintage, the row count, and any caveats. The chat shows it under a collapsed “How this was computed” panel. A tripwire test fails if mock-row literals or interpolated SQL come back. PR #71 already removed the mock rows and added disclosure fields. This idea finishes that work by removing the substitution itself.</dd>
+<dt>Basis</dt>
+<dd><code>direct:</code> <code>query.routes.ts</code> reads <code>// If no SQL or it looks invalid, use intelligent fallback</code> and then builds <code>WHERE state_name = '${stateName}'</code>. <code>stateName</code> comes from the model's structured output, an unconstrained <code>z.string()</code>. <code>external:</code> the FDE playbook's tiered critical-error list, and the practitioner rule that provenance and policy failures are hard failures.</dd>
+<dt>Rationale</dt>
+<dd>The product promise is a number a healthcare strategist can act on. Answering a nearby question is the worst failure mode, and a disclosure banner pushes the checking back onto the analyst. All five ideation frames reached this idea on their own.</dd>
+<dt>Downsides</dt>
+<dd>More queries end in a refusal until idea I4 adds retries. The verifier also flagged a likely bug in the current heuristic: it treats any SQL without <code>county_data</code> as wrong, so a valid block-group query gets rewritten.</dd>
+</dl>
+<div class="scroll">
+<svg viewBox="0 0 640 190" width="640" height="190" role="img" aria-label="Before: bad SQL becomes a generic county query. After: bad SQL becomes a refusal with fixes; good SQL returns rows with a receipt.">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#888"/></marker></defs>
+<text x="10" y="20">Before</text>
+<rect class="box" x="10" y="30" width="150" height="40" rx="6"/><text x="22" y="55">Model SQL invalid</text>
+<path class="arrow" d="M160 50 H215"/>
+<rect class="bad" x="220" y="30" width="190" height="40" rx="6"/><text x="232" y="55">Generic county query runs</text>
+<path class="arrow" d="M410 50 H465"/>
+<rect class="bad" x="470" y="30" width="160" height="40" rx="6"/><text x="482" y="55">Wrong-question rows</text>
+<text x="10" y="110">After</text>
+<rect class="box" x="10" y="120" width="150" height="40" rx="6"/><text x="22" y="145">Model SQL invalid</text>
+<path class="arrow" d="M160 140 H215"/>
+<rect class="good" x="220" y="120" width="190" height="40" rx="6"/><text x="232" y="145">Refusal + how_to_fix</text>
+<path class="arrow" d="M410 140 H465"/>
+<rect class="good" x="470" y="120" width="160" height="40" rx="6"/><text x="482" y="145">Valid SQL: rows + receipt</text>
+</svg>
+</div>
+</article>
+
+<article class="idea" id="i2">
+<h3>I2. Acceptance gate in CI with hard-fail critical errors</h3>
+<div class="chips"><span class="chip">Axis: Evals and acceptance gate</span><span class="chip">Confidence 80%</span><span class="chip">Complexity Medium</span></div>
+<dl>
+<dt>Description</dt>
+<dd>Write the playbook's acceptance criteria as a short repo file: a pass bar plus a tiered list of critical errors. The list covers a wrong-question answer, mock rows, a wrong vintage label, SQL outside the allowlist, and an answer with no receipt. Each critical error becomes a hard-fail grader instead of being averaged in. Wire the existing <code>priority</code> field to error-cost weights. Split off a held-out set, add cases for the known defects, and run an offline (fixture-based) gate in <code>ci.yml</code>.</dd>
+<dt>Basis</dt>
+<dd><code>direct:</code> <code>ci.yml</code> has no eval step. <code>golden-dataset.json</code> has 20 cases and none of them target the fallback, mock-row or vintage paths. <code>external:</code> the FDE playbook's “gate for go-live, not a ceiling” and its held-out set and cost-weighted graders.</dd>
+<dt>Rationale</dt>
+<dd>The scorers already exist, but nothing they find blocks a merge. Changing the model is now one env var, <code>CLAUDE_MODEL</code>, so silent regressions are cheap to cause.</dd>
+<dt>Downsides</dt>
+<dd>CI has no API key, so the gate must run on recorded fixtures. It catches regressions in code paths, not in live model quality.</dd>
+</dl>
+</article>
+
+<article class="idea" id="i3">
+<h3>I3. One registry for healthcare measures, caveats included</h3>
+<div class="chips"><span class="chip">Axis: Domain measures</span><span class="chip">Confidence 70%</span><span class="chip">Complexity Medium</span></div>
+<dl>
+<dt>Description</dt>
+<dd>Create a typed registry that defines each named measure once: “Medicare eligible”, “Medicare Advantage eligible” and “Senior care”. Each entry holds the column, the formula, the valid geographies, the vintage, and a caveat such as “65+ is a proxy for eligibility, not enrollment”. The prompt reads the registry, evals test against it, and the I1 receipt cites the measure used.</dd>
+<dt>Basis</dt>
+<dd><code>direct:</code> <code>anthropicService.ts:98</code> reads <code>"Medicare eligible" = age_65_plus column (actual counts, NOT estimates!)</code>. The definition lives as prompt prose and can't be tested. <code>external:</code> the dbt benchmark shows a semantic layer at 98.2% against 90.0% for raw SQL.</dd>
+<dt>Rationale</dt>
+<dd>A healthcare buyer will dispute definitions before they dispute anything else. One versioned definition stops drift between queries and between model versions.</dd>
+<dt>Downsides</dt>
+<dd>A registry only answers what has been modeled. Someone has to own the definitions, and that is a team decision.</dd>
+</dl>
+</article>
+
+<article class="idea" id="i4">
+<h3>I4. Bounded execute-observe-retry, then clarify</h3>
+<div class="chips"><span class="chip">Axis: Query reasoning loop</span><span class="chip">Confidence 65%</span><span class="chip">Complexity High</span></div>
+<dl>
+<dt>Description</dt>
+<dd>Let the model see validation errors and DuckDB results through the existing MCP tools, then repair its SQL once or twice within a fixed turn and cost limit. As a second step, when a term has more than one valid reading (“Tampa Bay”, “seniors”), return 2-3 interpretations for the user to pick from instead of guessing.</dd>
+<dt>Basis</dt>
+<dd><code>direct:</code> <code>analyzeQuery</code> makes one <code>beta.messages.parse</code> call with no tool loop. <code>external:</code> “Building effective agents”, and the Microsoft finding that real question sets include multiple valid readings.</dd>
+<dt>Rationale</dt>
+<dd>This removes the reason the fallback existed. A query that fails today becomes a corrected answer instead of a refusal.</dd>
+<dt>Downsides</dt>
+<dd>It is the largest change and adds latency and cost against the under-2-second target. It needs I2 in place first to prove that it helps.</dd>
+</dl>
+</article>
+
+<article class="idea" id="i5">
+<h3>I5. Per-query trace with tokens, cost and latency</h3>
+<div class="chips"><span class="chip">Axis: Operating and sustaining</span><span class="chip">Confidence 60%</span><span class="chip">Complexity Medium</span></div>
+<dl>
+<dt>Description</dt>
+<dd>Write one JSONL record per query: question, model, SQL, validation result, row count, vintage, tokens, cost and latency. Add a report of median cost and p95 latency. Later, add a thumbs-down that turns a trace into a draft eval case.</dd>
+<dt>Basis</dt>
+<dd><code>direct:</code> the response metadata has no token, cost or feedback fields, and only <code>sql-audit.log</code> exists. <code>external:</code> the playbook's “every expert correction becomes a case” and its cost and drift alerts.</dd>
+<dt>Rationale</dt>
+<dd>Without a trace, any latency or cost claim is a guess, and the eval set can't grow from real use.</dd>
+<dt>Downsides</dt>
+<dd>The feedback half has nothing to learn from until there is real traffic. Build the trace first.</dd>
+</dl>
+</article>
+</section>
+
+<section id="rejection-summary">
+<h2>Rejection Summary</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>#</th><th>Idea</th><th>Reason Rejected</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Model-upgrade regression harness with shadow mode</td><td>Depends on I2 and a bigger golden set. Do it as a sequel to I2.</td></tr>
+<tr><td>2</td><td>Single kill switch for degraded paths</td><td>I1 deletes the degraded paths, so there is nothing to switch.</td></tr>
+<tr><td>3</td><td>Zero-LLM templates for common query shapes</td><td>Works against the free-form question promise and adds maintenance.</td></tr>
+<tr><td>4</td><td>Relabel <code>analyzeQuery</code> as a single call, not an agent</td><td>Changes framing only, with no behavior change.</td></tr>
+<tr><td>5</td><td>Redesign the MCP bin for agent callers</td><td>No evidence of agent callers yet, and it overlaps the Dec 2 product ideation.</td></tr>
+<tr><td>6</td><td>Delete <code>agentSdkService</code></td><td>Refuted: the route uses it for comparisons (<code>query.routes.ts:147-168</code>).</td></tr>
+<tr><td>7</td><td>Double-judge Medicare queries</td><td>Doubles cost on a symptom that I3 fixes at the cause.</td></tr>
+<tr><td>8</td><td>Make the Agent SDK the default path</td><td>Large and risky, and I4 reaches the same goal more simply.</td></tr>
+<tr><td>9</td><td>Proofreading self-check pass</td><td>Folded into I4.</td></tr>
+<tr><td>10</td><td>Delete <code>FallbackStrategy.MOCK_DATA</code> as a standalone change</td><td>Dead code, so not user-facing on its own. Folded into I1 cleanup.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<footer class="composition-signal">Composed 2026-12-08 by ce-ideate from Kevin's request to apply Anthropic's FDE agent playbook to CensusChat after release v0.3.0.</footer>
+</main>
+</body>
+</html>

@@ -75,11 +75,21 @@ export function getListeningBriefPayload(countyFips: string): Record<string, unk
 }
 
 export function registerListeningBriefTool(server: McpServer): void {
-  server.tool(
+  server.registerTool(
     'get_listening_brief',
-    'Read-only source-linked hospital listening brief for one county FIPS. Uses only the pinned public ACS, CDC PLACES, and HRSA slice; accepts no SQL and never changes a database.',
     {
-      countyFips: z.string().regex(/^\d{5}$/, 'countyFips must be exactly five digits').describe('Five-digit county FIPS from the published example slice'),
+      title: 'Hospital listening brief',
+      description:
+        'Read-only source-linked hospital listening brief for one county FIPS. Uses only the pinned public ACS, CDC PLACES, and HRSA slice; accepts no SQL and never changes a database.',
+      inputSchema: {
+        countyFips: z.string().regex(/^\d{5}$/, 'countyFips must be exactly five digits').describe('Five-digit county FIPS from the published example slice'),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ countyFips }) => {
       try {

@@ -164,37 +164,10 @@ export class HealthcareAnalyticsModule {
   }
 
   private async executeDirectQuery(pattern: QueryTranslationPattern): Promise<any[]> {
-    // For now, return mock data since we're focused on the FDB-MCP architecture
-    // In a production environment, this would connect to the actual DuckDB pool
-    console.log('📋 Executing direct query with pattern:', pattern.sqlPattern.substring(0, 100));
-
-    // Mock data that matches the expected structure
-    return [
-      {
-        county: 'Miami-Dade',
-        state: 'Florida',
-        population_total: 2716940,
-        population_65_plus: 486234,
-        median_household_income: 52800,
-        medicare_eligible_rate: 17.9
-      },
-      {
-        county: 'Broward',
-        state: 'Florida',
-        population_total: 1944375,
-        population_65_plus: 312567,
-        median_household_income: 59734,
-        medicare_eligible_rate: 16.1
-      },
-      {
-        county: 'Palm Beach',
-        state: 'Florida',
-        population_total: 1496770,
-        population_65_plus: 278901,
-        median_household_income: 64863,
-        medicare_eligible_rate: 18.6
-      }
-    ];
+    // No data source of its own: throw so the route runs the real DuckDB path.
+    // Never return sample rows here (guarded by noSubstituteData.test.ts).
+    console.log('📋 Direct demographics query has no data source yet, pattern:', pattern.sqlPattern.substring(0, 100));
+    throw new Error('General demographics queries are not yet served by the healthcare analytics module');
   }
 
   async validateQuery(query: string): Promise<{ isValid: boolean; errors: string[] }> {

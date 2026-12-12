@@ -19,13 +19,29 @@ export interface QueryResponse {
     queryTime: number;
     totalRecords: number;
     dataSource: string;
-    confidenceLevel: number;
-    marginOfError: number;
+    /** Only set when a real statistic backs it; never a placeholder. */
+    confidenceLevel?: number;
+    marginOfError?: number;
     analysis?: QueryAnalysis;
     dataFreshness?: DataFreshness;
+    receipt?: QueryReceipt;
   };
   error?: string;
   suggestions?: string[];
+}
+
+/** What actually produced an answer (mirrors the backend QueryReceipt). */
+export interface QueryReceipt {
+  executedSql: string;
+  source: 'model';
+  table: string;
+  /** Null when the data carries no single stamped vintage. */
+  vintage: string | null;
+  rowCount: number;
+  measures: Array<{ id: string; name: string; definition: string }>;
+  /** SQL drafts run: 1, or 2 when a validator rejection was repaired. */
+  attempts: number;
+  caveats: string[];
 }
 
 // Data freshness types
@@ -79,5 +95,6 @@ export interface ChatMessage {
     dataSource?: string;
     analysis?: QueryAnalysis;
     dataFreshness?: DataFreshness;
+    receipt?: QueryReceipt;
   };
 }
