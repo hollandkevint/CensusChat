@@ -24,3 +24,207 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+.print-handout {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 0.32in;
+  }
+
+  body {
+    background: #fff;
+    color: #000;
+  }
+
+  .listening-brief-shell > .mx-auto > *:not(.print-handout) {
+    display: none !important;
+  }
+
+  .listening-brief-shell {
+    min-height: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-handout {
+    display: block !important;
+    color: #101827;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 9.2pt;
+    line-height: 1.22;
+  }
+
+  .print-handout * {
+    box-sizing: border-box;
+  }
+
+  .print-handout h1,
+  .print-handout h2,
+  .print-handout h3,
+  .print-handout p,
+  .print-handout dl,
+  .print-handout ul {
+    margin: 0;
+  }
+
+  .print-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    border-bottom: 1px solid #9ca3af;
+    padding-bottom: 6pt;
+  }
+
+  .print-head h1 {
+    margin-top: 2pt;
+    font-size: 22pt;
+    line-height: 1;
+    letter-spacing: -0.03em;
+  }
+
+  .print-head > div > p:last-child,
+  .print-date {
+    color: #4b5563;
+    font-size: 7.5pt;
+  }
+
+  .print-date {
+    text-align: right;
+  }
+
+  .print-kicker {
+    color: #9a3412;
+    font-size: 7pt;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .print-lead {
+    margin-top: 9pt;
+    border: 1px solid #e7b9aa;
+    border-left: 4px solid #bd3b1f;
+    background: #fff5f1;
+    padding: 9pt 11pt;
+  }
+
+  .print-lead h2 {
+    margin-top: 4pt;
+    font-size: 12pt;
+    line-height: 1.27;
+  }
+
+  .print-lead p:last-child {
+    margin-top: 5pt;
+    color: #7c2d12;
+  }
+
+  .print-grid {
+    display: grid;
+    grid-template-columns: 1.02fr 1.27fr 0.91fr;
+    align-items: start;
+    gap: 8pt;
+    margin-top: 9pt;
+  }
+
+  .print-card {
+    min-width: 0;
+    border: 1px solid #cbd5e1;
+    padding: 8pt;
+  }
+
+  .print-card h3 {
+    font-size: 10pt;
+    line-height: 1.1;
+  }
+
+  .print-meta,
+  .print-note,
+  .print-stat span,
+  .print-questions {
+    color: #4b5563;
+    font-size: 7.8pt;
+    line-height: 1.25;
+  }
+
+  .print-meta {
+    margin-top: 2pt !important;
+  }
+
+  .print-card dl {
+    margin-top: 6pt;
+  }
+
+  .print-stat {
+    border-top: 1px solid #e5e7eb;
+    padding: 5pt 0;
+  }
+
+  .print-stat dt {
+    color: #374151;
+    font-size: 8pt;
+    line-height: 1.15;
+  }
+
+  .print-stat dd {
+    margin: 1pt 0 0;
+    font-size: 10.2pt;
+    font-weight: 700;
+    line-height: 1.12;
+  }
+
+  .print-stat span {
+    display: block;
+    margin-top: 1pt;
+  }
+
+  .print-note {
+    margin-top: 5pt !important;
+  }
+
+  .print-big-stat {
+    border-top: 0;
+    margin-top: 7pt !important;
+  }
+
+  .print-big-stat dd {
+    font-size: 18pt;
+  }
+
+  .print-follow-up-heading {
+    border-top: 1px solid #e5e7eb;
+    margin-top: 7pt !important;
+    padding-top: 6pt;
+  }
+
+  .print-questions {
+    margin-top: 4pt !important;
+    padding-left: 12pt;
+  }
+
+  .print-questions li + li {
+    margin-top: 3pt;
+  }
+
+  .print-footer {
+    border-top: 1px solid #9ca3af;
+    margin-top: 9pt;
+    padding-top: 7pt;
+    color: #374151;
+    font-size: 7.5pt;
+    line-height: 1.25;
+  }
+
+  .print-footer p + p {
+    margin-top: 3pt;
+  }
+
+  .print-handout a {
+    color: #111827;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
+}

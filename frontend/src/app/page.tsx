@@ -25,6 +25,14 @@ export default function Home() {
             </Link>{' '}
             — no account needed.
           </p>
+          <p className="mt-3">
+            <Link
+              href="/listening-brief"
+              className="inline-flex rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700"
+            >
+              Try the Hospital Listening Brief →
+            </Link>
+          </p>
         </header>
 
         <ChatInterface />
